@@ -1,3 +1,62 @@
 <resources>
-    <string name="app_name">My Application</string>
+    <string name="app_name">SignalAR</string>
+    <string name="nav_scanner">AR Scanner</string>
+    <string name="nav_history">Saved Scans</string>
+    <string name="nav_settings">Calibration</string>
+
+    <string name="status_strong">STRONG</string>
+    <string name="status_moderate">MODERATE</string>
+    <string name="status_weak">WEAK</string>
+    <string name="status_disconnected">NO WI-FI</string>
+
+    <string name="hud_ssid_hidden">SSID Hidden</string>
+    <string name="hud_grant_location_ssid">Grant Location for SSID</string>
+    <string name="hud_tap_hint">Tap viewport to drop 3D signal point</string>
+    <string name="hud_auto_on">AUTO DROP ON</string>
+    <string name="hud_auto_off">AUTO DROP OFF</string>
+    <string name="hud_drop_point">Drop Point</string>
+    <string name="hud_save_scan">Save Scan</string>
+    <string name="hud_undo">Undo</string>
+    <string name="hud_clear">Clear</string>
+    <string name="hud_overlay_points">Points</string>
+    <string name="hud_overlay_heatmap">Heatmap</string>
+    <string name="hud_overlay_both">Both</string>
+    <string name="hud_no_wifi_banner">Wi-Fi Disconnected — Connect to a network to record signal strength</string>
+    <string name="hud_no_sensor_banner">Motion sensor unavailable — Drag viewport to pan 3D view</string>
+
+    <string name="camera_permission_title">Camera Access Required for AR</string>
+    <string name="camera_permission_body">SignalAR overlays real-time color-coded 3D Wi-Fi points and heatmaps directly onto your live camera view.</string>
+    <string name="camera_permission_cta">Enable AR Camera</string>
+    <string name="camera_fallback_mode">Continue in Tactical Grid Mode</string>
+
+    <string name="relocalize_title">ORIGIN RELOCALIZATION</string>
+    <string name="relocalize_lock_cta">Lock Origin Here</string>
+    <string name="relocalize_dismiss">Dismiss</string>
+
+    <string name="save_dialog_title">Save Local Room Scan</string>
+    <string name="save_dialog_name_label">Room / Zone Name</string>
+    <string name="save_dialog_name_placeholder">e.g. Living Room, Home Office</string>
+    <string name="save_dialog_landmark_label">Origin Landmark Note (Optional)</string>
+    <string name="save_dialog_landmark_placeholder">e.g. Standing by doorway facing router</string>
+    <string name="save_dialog_confirm">Save Locally</string>
+    <string name="save_dialog_cancel">Cancel</string>
+    <string name="clear_dialog_title">Clear Active Points?</string>
+    <string name="clear_dialog_body">This removes all unsaved 3D points and resets your spatial origin.</string>
+
+    <string name="history_title">Saved Local Scans</string>
+    <string name="history_search_placeholder">Filter by room name or SSID…</string>
+    <string name="history_empty_title">No Room Scans Saved Yet</string>
+    <string name="history_empty_body">Walk around your space or tap on the AR Scanner to drop color-coded Wi-Fi points, then save your survey here to inspect 2D heatmaps and reload them in AR.</string>
+    <string name="history_start_scan_cta">Open AR Scanner</string>
+    <string name="detail_restore_ar">Restore in AR</string>
+    <string name="detail_delete_scan">Delete Scan</string>
+    <string name="detail_heatmap_title">2D Interpolated Signal Map</string>
+    <string name="detail_points_title">Recorded Signal Points</string>
+
+    <string name="settings_title">RF Calibration &amp; HUD</string>
+    <string name="settings_thresholds_section">Signal Strength Thresholds (dBm)</string>
+    <string name="settings_ar_section">3D AR &amp; Heatmap Calibration</string>
+    <string name="settings_hud_section">HUD Display Layers</string>
+    <string name="settings_diagnostics_section">Hardware &amp; Permissions Diagnostics</string>
+    <string name="settings_reset_defaults">Reset Calibration Defaults</string>
 </resources>

@@ -1,6 +1,6 @@
 {
-  "name": "",
-  "description": "",
+  "name": "SignalAR",
+  "description": "Real-time Android AR Wi-Fi signal strength mapper with color-coded 3D spatial points, smooth 3D interpolated heatmap overlay, dark tactical RF HUD, and local scan persistence.",
   "requestFramePermissions": [],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
