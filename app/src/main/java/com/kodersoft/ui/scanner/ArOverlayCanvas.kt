@@ -126,6 +126,15 @@ fun ArOverlayCanvas(
         )
     }
 
+    val ssidTextStyle = remember {
+        TextStyle(
+            fontFamily = JetBrainsMonoFontFamily,
+            fontWeight = FontWeight.SemiBold,
+            fontSize = 9.5.sp,
+            color = TacticalCyan
+        )
+    }
+
     Canvas(modifier = modifier) {
         val w = size.width
         val h = size.height
@@ -163,6 +172,7 @@ fun ArOverlayCanvas(
                 pulsePhase = pulsePhase,
                 textMeasurer = textMeasurer,
                 labelTextStyle = labelTextStyle,
+                ssidTextStyle = ssidTextStyle,
                 width = w,
                 height = h
             )
@@ -382,6 +392,7 @@ private fun DrawScope.draw3DSignalBeacons(
     pulsePhase: Float,
     textMeasurer: TextMeasurer,
     labelTextStyle: TextStyle,
+    ssidTextStyle: TextStyle,
     width: Float,
     height: Float
 ) {
@@ -464,16 +475,19 @@ private fun DrawScope.draw3DSignalBeacons(
             center = center
         )
 
-        // Floating dBm & distance telemetry badge
+        // Floating Wi-Fi SSID, dBm & distance telemetry badge
         if (showLabels && proj.distanceMeters <= 8.0f) {
             val distLabel = String.format(Locale.US, "%.1fm", proj.distanceMeters)
-            val labelText = "${pt.rssiDbm} dBm · $distLabel"
+            val metricText = "${pt.rssiDbm} dBm · $distLabel"
+            val ssidLabel = formatMarkerSsid(pt.ssid, maxChars = 18)
             drawTelemetryBadge(
-                text = labelText,
+                ssidText = ssidLabel,
+                metricText = metricText,
                 anchorBottomCenter = Offset(center.x, center.y - coreRadius * 1.65f - 6.dp.toPx()),
                 accentColor = color,
                 textMeasurer = textMeasurer,
-                textStyle = labelTextStyle,
+                ssidTextStyle = ssidTextStyle,
+                metricTextStyle = labelTextStyle,
                 viewportWidth = width,
                 viewportHeight = height
             )
@@ -485,13 +499,14 @@ private fun DrawScope.draw3DSignalBeacons(
     if (atPhone != null) {
         val pt = atPhone.point
         val color = pt.quality.toColor()
-        val label = "PINNED HERE · ${pt.rssiDbm} dBm · Step back to view"
+        val ssidLabel = formatMarkerSsid(pt.ssid, maxChars = 14)
+        val label = "PINNED · $ssidLabel · ${pt.rssiDbm} dBm · Step back"
         val measured = textMeasurer.measure(label, style = labelTextStyle)
         val padH = 10.dp.toPx()
         val padV = 6.dp.toPx()
-        val pillW = measured.size.width + padH * 2f
+        val pillW = (measured.size.width + padH * 2f).coerceAtMost(width - 16.dp.toPx())
         val pillH = measured.size.height + padV * 2f
-        val pillX = (width - pillW) / 2f
+        val pillX = ((width - pillW) / 2f).coerceIn(8.dp.toPx(), (width - pillW - 8.dp.toPx()).coerceAtLeast(8.dp.toPx()))
         val pillY = height - 210.dp.toPx()
 
         drawRoundRect(
@@ -509,27 +524,45 @@ private fun DrawScope.draw3DSignalBeacons(
         )
         drawText(
             textLayoutResult = measured,
-            topLeft = Offset(pillX + padH, pillY + padV)
+            topLeft = Offset(pillX + (pillW - measured.size.width) / 2f, pillY + padV)
         )
     }
 }
 
+private fun formatMarkerSsid(rawSsid: String, maxChars: Int): String {
+    val trimmed = rawSsid.trim()
+    if (trimmed.isEmpty()) return "Unknown Wi-Fi"
+    return if (trimmed.length > maxChars) {
+        trimmed.take((maxChars - 1).coerceAtLeast(1)).trimEnd() + "…"
+    } else {
+        trimmed
+    }
+}
+
 private fun DrawScope.drawTelemetryBadge(
-    text: String,
+    ssidText: String,
+    metricText: String,
     anchorBottomCenter: Offset,
     accentColor: Color,
     textMeasurer: TextMeasurer,
-    textStyle: TextStyle,
+    ssidTextStyle: TextStyle,
+    metricTextStyle: TextStyle,
     viewportWidth: Float,
     viewportHeight: Float
 ) {
-    val measured = textMeasurer.measure(text, style = textStyle)
-    val padH = 6.dp.toPx()
-    val padV = 3.dp.toPx()
-    val pillW = measured.size.width + padH * 2f
-    val pillH = measured.size.height + padV * 2f
-    val pillX = (anchorBottomCenter.x - pillW / 2f).coerceIn(8.dp.toPx(), viewportWidth - pillW - 8.dp.toPx())
-    val pillY = (anchorBottomCenter.y - pillH).coerceIn(96.dp.toPx(), viewportHeight - pillH - 150.dp.toPx())
+    val measuredSsid = textMeasurer.measure(ssidText, style = ssidTextStyle)
+    val measuredMetric = textMeasurer.measure(metricText, style = metricTextStyle)
+    val padH = 7.dp.toPx()
+    val padV = 4.dp.toPx()
+    val lineGap = 1.5.dp.toPx()
+    val contentW = maxOf(measuredSsid.size.width, measuredMetric.size.width).toFloat()
+    val contentH = measuredSsid.size.height + lineGap + measuredMetric.size.height
+    val pillW = contentW + padH * 2f
+    val pillH = contentH + padV * 2f
+    val pillX = (anchorBottomCenter.x - pillW / 2f)
+        .coerceIn(8.dp.toPx(), (viewportWidth - pillW - 8.dp.toPx()).coerceAtLeast(8.dp.toPx()))
+    val pillY = (anchorBottomCenter.y - pillH)
+        .coerceIn(96.dp.toPx(), (viewportHeight - pillH - 150.dp.toPx()).coerceAtLeast(96.dp.toPx()))
 
     drawRoundRect(
         color = TacticalHudGlassStrong,
@@ -545,8 +578,15 @@ private fun DrawScope.drawTelemetryBadge(
         style = Stroke(width = 1.dp.toPx())
     )
     drawText(
-        textLayoutResult = measured,
-        topLeft = Offset(pillX + padH, pillY + padV)
+        textLayoutResult = measuredSsid,
+        topLeft = Offset(pillX + (pillW - measuredSsid.size.width) / 2f, pillY + padV)
+    )
+    drawText(
+        textLayoutResult = measuredMetric,
+        topLeft = Offset(
+            pillX + (pillW - measuredMetric.size.width) / 2f,
+            pillY + padV + measuredSsid.size.height + lineGap
+        )
     )
 }
 

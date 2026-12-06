@@ -47,6 +47,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -275,10 +276,17 @@ fun ScanDetailContent(
                     ) {
                         Row(
                             modifier = Modifier.padding(12.dp),
-                            horizontalArrangement = Arrangement.SpaceBetween,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp),
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Column {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = inspected.ssid.ifBlank { "Unknown Wi-Fi" },
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = TacticalCyan,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
                                 Text(
                                     text = "${inspected.rssiDbm} dBm (${inspected.quality.name})",
                                     fontFamily = JetBrainsMonoFontFamily,
@@ -373,6 +381,9 @@ fun ScanDetailContent(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .padding(end = 10.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
@@ -382,11 +393,13 @@ fun ScanDetailContent(
                                 .clip(CircleShape)
                                 .background(pt.quality.toColor())
                         )
-                        Column {
+                        Column(modifier = Modifier.weight(1f)) {
                             Text(
-                                text = "NODE #${index + 1} · ${pt.placementMode.name}",
+                                text = "NODE #${index + 1} · ${pt.ssid.ifBlank { "Unknown Wi-Fi" }} · ${pt.placementMode.name}",
                                 style = MaterialTheme.typography.labelSmall,
-                                color = TacticalInkSecondary
+                                color = TacticalInkSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                             Text(
                                 text = String.format(

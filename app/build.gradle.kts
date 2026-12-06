@@ -8,6 +8,49 @@ plugins {
   alias(libs.plugins.google.services)
 }
 
+// Resolve versionCode and versionName from Nerdbank.GitVersioning (version.json / NBGV_* env vars).
+val versionJsonText =
+  providers
+    .fileContents(rootProject.layout.projectDirectory.file("version.json"))
+    .asText
+    .orElse("{}")
+    .get()
+
+val baseVersionFromFile =
+  Regex("\"version\"\\s*:\\s*\"([^\"]+)\"")
+    .find(versionJsonText)
+    ?.groupValues
+    ?.get(1)
+    ?: "1.0"
+
+val nbgvSemVer2 = providers.environmentVariable("NBGV_SemVer2").orNull?.takeIf { it.isNotBlank() }
+val nbgvSimpleVersion =
+  providers.environmentVariable("NBGV_SimpleVersion").orNull?.takeIf { it.isNotBlank() }
+val nbgvMajorMinor =
+  providers.environmentVariable("NBGV_MajorMinorVersion").orNull?.takeIf { it.isNotBlank() }
+val nbgvVersionHeight = providers.environmentVariable("NBGV_VersionHeight").orNull?.toIntOrNull()
+val nbgvGitCommitIdShort =
+  providers.environmentVariable("NBGV_GitCommitIdShort").orNull?.takeIf { it.isNotBlank() }
+    ?: "local"
+
+val resolvedVersionName =
+  providers.gradleProperty("appVersionName").orNull?.takeIf { it.isNotBlank() }
+    ?: nbgvSemVer2
+    ?: nbgvSimpleVersion
+    ?: baseVersionFromFile
+
+val majorMinorParts =
+  (nbgvMajorMinor ?: baseVersionFromFile.substringBefore("-"))
+    .split(".")
+    .mapNotNull { it.toIntOrNull() }
+val versionMajor = majorMinorParts.getOrElse(0) { 1 }
+val versionMinor = majorMinorParts.getOrElse(1) { 0 }
+val versionHeight = (nbgvVersionHeight ?: 1).coerceIn(0, 99_999)
+
+val resolvedVersionCode =
+  providers.gradleProperty("appVersionCode").orNull?.toIntOrNull()
+    ?: (versionMajor * 10_000_000 + versionMinor * 100_000 + versionHeight).coerceAtLeast(1)
+
 android {
   namespace = "com.kodersoft"
   compileSdk { version = release(36) { minorApiLevel = 1 } }
@@ -16,8 +59,9 @@ android {
     applicationId = "com.aistudio.signalar.qmxvkp"
     minSdk = 24
     targetSdk = 36
-    versionCode = 1
-    versionName = "1.0"
+    versionCode = resolvedVersionCode
+    versionName = resolvedVersionName
+    buildConfigField("String", "GIT_COMMIT_ID", "\"$nbgvGitCommitIdShort\"")
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }
