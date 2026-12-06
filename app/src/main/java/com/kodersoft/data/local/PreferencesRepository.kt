@@ -24,7 +24,6 @@ class PreferencesRepository(private val context: Context) {
         val STRONG_THRESHOLD = intPreferencesKey("strong_threshold_dbm")
         val MODERATE_THRESHOLD = intPreferencesKey("moderate_threshold_dbm")
         val AUTO_DROP_DISTANCE = floatPreferencesKey("auto_drop_distance_m")
-        val MANUAL_DROP_DEPTH = floatPreferencesKey("manual_drop_depth_m")
         val HEATMAP_OPACITY = floatPreferencesKey("heatmap_opacity")
         val HEATMAP_ELEVATION = floatPreferencesKey("heatmap_elevation_offset")
         val DEFAULT_OVERLAY_MODE = stringPreferencesKey("default_overlay_mode")
@@ -45,11 +44,10 @@ class PreferencesRepository(private val context: Context) {
             strongThresholdDbm = strong,
             moderateThresholdDbm = moderate,
             autoDropDistanceMeters = prefs[Keys.AUTO_DROP_DISTANCE] ?: 1.2f,
-            manualDropDepthMeters = prefs[Keys.MANUAL_DROP_DEPTH] ?: 1.8f,
             heatmapOpacity = prefs[Keys.HEATMAP_OPACITY] ?: 0.42f,
             heatmapElevationOffset = prefs[Keys.HEATMAP_ELEVATION] ?: -0.35f,
             defaultOverlayMode = overlayMode,
-            showTrails = prefs[Keys.SHOW_TRAILS] ?: true,
+            showTrails = prefs[Keys.SHOW_TRAILS] ?: false,
             showDbmLabels = prefs[Keys.SHOW_DBM_LABELS] ?: true,
             showMiniRadar = prefs[Keys.SHOW_MINI_RADAR] ?: true,
             hapticsEnabled = prefs[Keys.HAPTICS_ENABLED] ?: true
@@ -69,16 +67,12 @@ class PreferencesRepository(private val context: Context) {
         context.signalArDataStore.edit { it[Keys.AUTO_DROP_DISTANCE] = meters.coerceIn(0.6f, 3.0f) }
     }
 
-    suspend fun updateManualDropDepth(meters: Float) {
-        context.signalArDataStore.edit { it[Keys.MANUAL_DROP_DEPTH] = meters.coerceIn(1.0f, 3.5f) }
-    }
-
     suspend fun updateHeatmapOpacity(opacity: Float) {
         context.signalArDataStore.edit { it[Keys.HEATMAP_OPACITY] = opacity.coerceIn(0.15f, 0.75f) }
     }
 
     suspend fun updateHeatmapElevation(offsetMeters: Float) {
-        context.signalArDataStore.edit { it[Keys.HEATMAP_ELEVATION] = offsetMeters.coerceIn(-1.2f, 0.5f) }
+        context.signalArDataStore.edit { it[Keys.HEATMAP_ELEVATION] = offsetMeters.coerceIn(-1.5f, 0.4f) }
     }
 
     suspend fun updateDefaultOverlayMode(mode: ArOverlayMode) {

@@ -40,6 +40,7 @@ import com.kodersoft.domain.model.ArSignalPoint
 import com.kodersoft.domain.model.DevicePose
 import com.kodersoft.domain.model.HeatmapMesh
 import com.kodersoft.domain.model.HudPreferences
+import com.kodersoft.domain.model.PlacementMode
 import com.kodersoft.domain.model.WifiTelemetry
 import com.kodersoft.ui.theme.JetBrainsMonoFontFamily
 import com.kodersoft.ui.theme.TacticalCyan
@@ -47,8 +48,8 @@ import com.kodersoft.ui.theme.TacticalHudGlassStrong
 import com.kodersoft.ui.theme.TacticalInk
 import com.kodersoft.ui.theme.TacticalObsidian
 import com.kodersoft.ui.theme.toColor
+import java.util.Locale
 import kotlin.math.cos
-import kotlin.math.min
 import kotlin.math.sin
 
 private data class RenderableQuad(
@@ -66,13 +67,16 @@ private data class RenderableBeacon(
     val projected: ProjectedPoint
 )
 
+private const val AT_PHONE_PROXIMITY_METERS = 0.30f
+
 /**
  * 60fps 3D perspective AR renderer drawing:
  * 1. Optional dark tactical 3D reference grid when camera is inactive
  * 2. Smooth interpolated 3D IDW Heatmap surface mesh + contour isolines
- * 3. Connecting 3D spatial trajectory lines
- * 4. Depth-sorted color-coded 3D Wi-Fi signal beacons + dBm tags + off-screen indicators
- * 5. Dynamic signal-colored center reticle & tap sonar pulse
+ * 3. Optional 3D trajectory links between captured phone positions
+ * 4. Depth-sorted world-locked 3D Wi-Fi signal markers directly at the phone's capture location
+ *    with floating dBm/distance tags and directional off-screen chevrons
+ * 5. Minimal AR horizon orientation cue & drop pulse feedback
  */
 @Composable
 fun ArOverlayCanvas(
@@ -88,10 +92,10 @@ fun ArOverlayCanvas(
 ) {
     val textMeasurer = rememberTextMeasurer()
 
-    val reticleColor by animateColorAsState(
+    val signalAccentColor by animateColorAsState(
         targetValue = telemetry.quality.toColor(),
         animationSpec = tween(260),
-        label = "reticleColor"
+        label = "signalAccentColor"
     )
 
     val infiniteTransition = rememberInfiniteTransition(label = "hudPulse")
@@ -145,12 +149,12 @@ fun ArOverlayCanvas(
             )
         }
 
-        // Layer 2: 3D Connecting Trajectory Lines
+        // Layer 2: Optional 3D Connecting Trajectory Lines directly between signal points
         if (preferences.showTrails && overlayMode != ArOverlayMode.HEATMAP && points.size >= 2) {
             drawTrajectoryVectors(points, pose, w, h)
         }
 
-        // Layer 3: Depth-Sorted 3D Color-Coded Signal Beacons + Off-Screen Indicators
+        // Layer 3: World-Locked 3D Signal Markers at Exact Phone Capture Locations
         if (overlayMode == ArOverlayMode.POINTS || overlayMode == ArOverlayMode.BOTH) {
             draw3DSignalBeacons(
                 points = points,
@@ -164,21 +168,21 @@ fun ArOverlayCanvas(
             )
         }
 
-        // Layer 4: Center Tactical Reticle
-        drawTacticalReticle(
-            color = reticleColor,
+        // Layer 4: Minimal AR Horizon Orientation Cue
+        drawHorizonReference(
+            color = signalAccentColor,
             pulsePhase = pulsePhase,
             isConnected = telemetry.isConnected
         )
 
-        // Layer 5: Tap-to-Place Sonar Pulse
+        // Layer 5: Manual Drop Sonar Pulse
         if (tapRipple != null && rippleProgress.value < 0.99f) {
             val t = rippleProgress.value
             val maxR = 64.dp.toPx()
             val currentR = 10.dp.toPx() + t * maxR
             val alpha = (1f - t).coerceIn(0f, 1f)
             drawCircle(
-                color = reticleColor.copy(alpha = alpha * 0.75f),
+                color = signalAccentColor.copy(alpha = alpha * 0.75f),
                 radius = currentR,
                 center = Offset(tapRipple.x, tapRipple.y),
                 style = Stroke(width = 2.5.dp.toPx())
@@ -204,33 +208,38 @@ private fun DrawScope.drawTactical3DGridBackdrop(
         )
     )
 
-    // Draw perspective 3D ground reference grid at y = -1.1m around user
-    val floorY = pose.posY - 1.1f
+    val floorY = pose.posY - 1.15f
     val baseX = kotlin.math.floor(pose.posX.toDouble()).toFloat()
     val baseZ = kotlin.math.floor(pose.posZ.toDouble()).toFloat()
     val gridRadius = 6
 
     for (i in -gridRadius..gridRadius) {
         val xLine = baseX + i
-        val pStart = ArMath3D.projectWorldToScreen(xLine, floorY, baseZ - gridRadius, pose, width, height)
-        val pEnd = ArMath3D.projectWorldToScreen(xLine, floorY, baseZ + gridRadius, pose, width, height)
-        if (pStart.isInFront && pEnd.isInFront) {
+        val segX = ArMath3D.projectClippedSegment(
+            ax = xLine, ay = floorY, az = baseZ - gridRadius,
+            bx = xLine, by = floorY, bz = baseZ + gridRadius,
+            pose = pose, viewportWidth = width, viewportHeight = height
+        )
+        if (segX != null) {
             drawLine(
-                color = TacticalCyan.copy(alpha = if (i == 0) 0.22f else 0.09f),
-                start = Offset(pStart.screenX, pStart.screenY),
-                end = Offset(pEnd.screenX, pEnd.screenY),
+                color = TacticalCyan.copy(alpha = if (i == 0) 0.24f else 0.09f),
+                start = Offset(segX.startX, segX.startY),
+                end = Offset(segX.endX, segX.endY),
                 strokeWidth = if (i == 0) 1.5.dp.toPx() else 1.dp.toPx()
             )
         }
 
         val zLine = baseZ + i
-        val qStart = ArMath3D.projectWorldToScreen(baseX - gridRadius, floorY, zLine, pose, width, height)
-        val qEnd = ArMath3D.projectWorldToScreen(baseX + gridRadius, floorY, zLine, pose, width, height)
-        if (qStart.isInFront && qEnd.isInFront) {
+        val segZ = ArMath3D.projectClippedSegment(
+            ax = baseX - gridRadius, ay = floorY, az = zLine,
+            bx = baseX + gridRadius, by = floorY, bz = zLine,
+            pose = pose, viewportWidth = width, viewportHeight = height
+        )
+        if (segZ != null) {
             drawLine(
-                color = TacticalCyan.copy(alpha = if (i == 0) 0.22f else 0.09f),
-                start = Offset(qStart.screenX, qStart.screenY),
-                end = Offset(qEnd.screenX, qEnd.screenY),
+                color = TacticalCyan.copy(alpha = if (i == 0) 0.24f else 0.09f),
+                start = Offset(segZ.startX, segZ.startY),
+                end = Offset(segZ.endX, segZ.endY),
                 strokeWidth = if (i == 0) 1.5.dp.toPx() else 1.dp.toPx()
             )
         }
@@ -273,7 +282,6 @@ private fun DrawScope.draw3DHeatmapSurface(
             val avgConf = (v0.confidenceAlpha + v1.confidenceAlpha + v2.confidenceAlpha + v3.confidenceAlpha) * 0.25f
             if (avgConf < 0.06f) continue
 
-            // Blend 4 corner colors smoothly for continuous surface gradient
             val topBlend = lerp(v0.color, v1.color, 0.5f)
             val bottomBlend = lerp(v3.color, v2.color, 0.5f)
             val centerColor = lerp(topBlend, bottomBlend, 0.5f)
@@ -293,7 +301,6 @@ private fun DrawScope.draw3DHeatmapSurface(
         }
     }
 
-    // Painter's algorithm: farthest quads first
     quads.sortByDescending { it.avgDepth }
 
     val quadPath = Path()
@@ -320,16 +327,18 @@ private fun DrawScope.draw3DHeatmapSurface(
         )
     }
 
-    // Draw crisp Marching Squares iso-signal contour boundaries (-60 dBm, -75 dBm)
     val contourStroke = 1.8.dp.toPx()
     for (seg in mesh.contours) {
-        val a = ArMath3D.projectWorldToScreen(seg.startX, seg.startY, seg.startZ, pose, width, height)
-        val b = ArMath3D.projectWorldToScreen(seg.endX, seg.endY, seg.endZ, pose, width, height)
-        if (a.isInFront && b.isInFront) {
+        val clipped = ArMath3D.projectClippedSegment(
+            ax = seg.startX, ay = seg.startY, az = seg.startZ,
+            bx = seg.endX, by = seg.endY, bz = seg.endZ,
+            pose = pose, viewportWidth = width, viewportHeight = height
+        )
+        if (clipped != null) {
             drawLine(
                 color = seg.color.copy(alpha = 0.82f),
-                start = Offset(a.screenX, a.screenY),
-                end = Offset(b.screenX, b.screenY),
+                start = Offset(clipped.startX, clipped.startY),
+                end = Offset(clipped.endX, clipped.endY),
                 strokeWidth = contourStroke,
                 cap = StrokeCap.Round
             )
@@ -348,14 +357,17 @@ private fun DrawScope.drawTrajectoryVectors(
     for (i in 1 until points.size) {
         val prev = points[i - 1]
         val curr = points[i]
-        val p1 = ArMath3D.projectWorldToScreen(prev.worldX, prev.worldY, prev.worldZ, pose, width, height)
-        val p2 = ArMath3D.projectWorldToScreen(curr.worldX, curr.worldY, curr.worldZ, pose, width, height)
-        if (p1.isInFront && p2.isInFront) {
+        val clipped = ArMath3D.projectClippedSegment(
+            ax = prev.worldX, ay = prev.worldY, az = prev.worldZ,
+            bx = curr.worldX, by = curr.worldY, bz = curr.worldZ,
+            pose = pose, viewportWidth = width, viewportHeight = height
+        )
+        if (clipped != null) {
             val lineColor = lerp(prev.quality.toColor(), curr.quality.toColor(), 0.5f)
             drawLine(
                 color = lineColor.copy(alpha = 0.42f),
-                start = Offset(p1.screenX, p1.screenY),
-                end = Offset(p2.screenX, p2.screenY),
+                start = Offset(clipped.startX, clipped.startY),
+                end = Offset(clipped.endX, clipped.endY),
                 strokeWidth = strokeW,
                 pathEffect = dashEffect
             )
@@ -377,51 +389,49 @@ private fun DrawScope.draw3DSignalBeacons(
         RenderableBeacon(
             point = pt,
             projected = ArMath3D.projectWorldToScreen(
-                pt.worldX,
-                pt.worldY,
-                pt.worldZ,
-                pose,
-                width,
-                height
+                pt.worldX, pt.worldY, pt.worldZ, pose, width, height
             )
         )
-    }.sortedByDescending { it.projected.depthMeters }
+    }.sortedByDescending { it.projected.distanceMeters }
 
-    val edgeMargin = 22.dp.toPx()
+    val edgeMargin = 20.dp.toPx()
+    val autoRingDash = PathEffect.dashPathEffect(floatArrayOf(10f, 6f), 0f)
+    var nearestAtPhone: RenderableBeacon? = null
 
     for (item in renderables) {
+        val pt = item.point
         val proj = item.projected
-        val color = item.point.quality.toColor()
+        val color = pt.quality.toColor()
 
         if (!proj.isInFront || !proj.isOnScreen) {
-            // Draw compact tactical edge chevron indicator for off-screen 3D points
-            val cx = width / 2f
-            val cy = height / 2f
-            val rx = (width / 2f) - edgeMargin
-            val ry = (height / 2f) - 110.dp.toPx()
-            val angle = proj.offScreenAngleRad
-            val ix = (cx + cos(angle) * rx).coerceIn(edgeMargin, width - edgeMargin)
-            val iy = (cy + sin(angle) * ry).coerceIn(110.dp.toPx(), height - 140.dp.toPx())
-
-            drawCircle(
-                color = color.copy(alpha = 0.65f),
-                radius = 4.dp.toPx(),
-                center = Offset(ix, iy)
-            )
+            if (proj.distanceMeters < AT_PHONE_PROXIMITY_METERS) {
+                val existing = nearestAtPhone
+                if (existing == null || pt.timestampEpochMs > existing.point.timestampEpochMs) {
+                    nearestAtPhone = item
+                }
+            } else {
+                drawOffScreenChevron(
+                    angleRad = proj.offScreenAngleRad,
+                    color = color,
+                    width = width,
+                    height = height,
+                    edgeMargin = edgeMargin
+                )
+            }
             continue
         }
 
-        // Perspective size scaling inversely with depth
-        val depthScale = (2.2f / proj.depthMeters.coerceIn(0.6f, 9.0f)).coerceIn(0.45f, 1.85f)
+        // Perspective size scaling inversely with camera depth
+        val depthScale = (1.85f / proj.depthMeters.coerceIn(0.35f, 9.0f)).coerceIn(0.42f, 1.95f)
         val coreRadius = 11.dp.toPx() * depthScale
-        val haloRadius = (24.dp.toPx() + pulsePhase * 6.dp.toPx()) * depthScale
+        val haloRadius = (24.dp.toPx() + pulsePhase * 5.dp.toPx()) * depthScale
         val center = Offset(proj.screenX, proj.screenY)
 
         // Outer soft radial RF glow
         drawCircle(
             brush = Brush.radialGradient(
                 colors = listOf(
-                    color.copy(alpha = 0.52f),
+                    color.copy(alpha = 0.54f),
                     color.copy(alpha = 0.16f),
                     Color.Transparent
                 ),
@@ -432,18 +442,21 @@ private fun DrawScope.draw3DSignalBeacons(
             center = center
         )
 
-        // Tactical outer targeting ring
+        // Outer signal ring: solid for MANUAL drop, dashed for AUTO drop
         drawCircle(
-            color = color.copy(alpha = 0.85f),
-            radius = coreRadius * 1.42f,
+            color = color.copy(alpha = 0.88f),
+            radius = coreRadius * 1.45f,
             center = center,
-            style = Stroke(width = (1.6.dp.toPx() * depthScale).coerceAtLeast(1f))
+            style = Stroke(
+                width = (1.6.dp.toPx() * depthScale).coerceAtLeast(1f),
+                pathEffect = if (pt.placementMode == PlacementMode.AUTO) autoRingDash else null
+            )
         )
 
-        // Glowing solid core sphere
+        // Glowing solid core sphere pinned at exact phone capture coordinates
         drawCircle(
             brush = Brush.radialGradient(
-                colors = listOf(Color.White.copy(alpha = 0.92f), color),
+                colors = listOf(Color.White.copy(alpha = 0.94f), color),
                 center = Offset(center.x - coreRadius * 0.25f, center.y - coreRadius * 0.25f),
                 radius = coreRadius * 1.3f
             ),
@@ -451,88 +464,162 @@ private fun DrawScope.draw3DSignalBeacons(
             center = center
         )
 
-        // Floating dBm telemetry badge above closer points
-        if (showLabels && proj.depthMeters <= 6.5f) {
-            val labelText = "${item.point.rssiDbm} dBm"
-            val measured = textMeasurer.measure(labelText, style = labelTextStyle)
-            val padH = 6.dp.toPx()
-            val padV = 3.dp.toPx()
-            val pillW = measured.size.width + padH * 2f
-            val pillH = measured.size.height + padV * 2f
-            val pillX = center.x - pillW / 2f
-            val pillY = center.y - coreRadius * 1.65f - pillH - 4.dp.toPx()
-
-            drawRoundRect(
-                color = TacticalHudGlassStrong,
-                topLeft = Offset(pillX, pillY),
-                size = Size(pillW, pillH),
-                cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
-            )
-            drawRoundRect(
-                color = color.copy(alpha = 0.78f),
-                topLeft = Offset(pillX, pillY),
-                size = Size(pillW, pillH),
-                cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
-                style = Stroke(width = 1.dp.toPx())
-            )
-            drawText(
-                textLayoutResult = measured,
-                topLeft = Offset(pillX + padH, pillY + padV)
+        // Floating dBm & distance telemetry badge
+        if (showLabels && proj.distanceMeters <= 8.0f) {
+            val distLabel = String.format(Locale.US, "%.1fm", proj.distanceMeters)
+            val labelText = "${pt.rssiDbm} dBm · $distLabel"
+            drawTelemetryBadge(
+                text = labelText,
+                anchorBottomCenter = Offset(center.x, center.y - coreRadius * 1.65f - 6.dp.toPx()),
+                accentColor = color,
+                textMeasurer = textMeasurer,
+                textStyle = labelTextStyle,
+                viewportWidth = width,
+                viewportHeight = height
             )
         }
     }
+
+    // Subtle confirmation pill when standing right inside a just-dropped signal point
+    val atPhone = nearestAtPhone
+    if (atPhone != null) {
+        val pt = atPhone.point
+        val color = pt.quality.toColor()
+        val label = "PINNED HERE · ${pt.rssiDbm} dBm · Step back to view"
+        val measured = textMeasurer.measure(label, style = labelTextStyle)
+        val padH = 10.dp.toPx()
+        val padV = 6.dp.toPx()
+        val pillW = measured.size.width + padH * 2f
+        val pillH = measured.size.height + padV * 2f
+        val pillX = (width - pillW) / 2f
+        val pillY = height - 210.dp.toPx()
+
+        drawRoundRect(
+            color = TacticalHudGlassStrong,
+            topLeft = Offset(pillX, pillY),
+            size = Size(pillW, pillH),
+            cornerRadius = CornerRadius(10.dp.toPx(), 10.dp.toPx())
+        )
+        drawRoundRect(
+            color = color.copy(alpha = 0.85f),
+            topLeft = Offset(pillX, pillY),
+            size = Size(pillW, pillH),
+            cornerRadius = CornerRadius(10.dp.toPx(), 10.dp.toPx()),
+            style = Stroke(width = 1.2.dp.toPx())
+        )
+        drawText(
+            textLayoutResult = measured,
+            topLeft = Offset(pillX + padH, pillY + padV)
+        )
+    }
 }
 
-private fun DrawScope.drawTacticalReticle(
+private fun DrawScope.drawTelemetryBadge(
+    text: String,
+    anchorBottomCenter: Offset,
+    accentColor: Color,
+    textMeasurer: TextMeasurer,
+    textStyle: TextStyle,
+    viewportWidth: Float,
+    viewportHeight: Float
+) {
+    val measured = textMeasurer.measure(text, style = textStyle)
+    val padH = 6.dp.toPx()
+    val padV = 3.dp.toPx()
+    val pillW = measured.size.width + padH * 2f
+    val pillH = measured.size.height + padV * 2f
+    val pillX = (anchorBottomCenter.x - pillW / 2f).coerceIn(8.dp.toPx(), viewportWidth - pillW - 8.dp.toPx())
+    val pillY = (anchorBottomCenter.y - pillH).coerceIn(96.dp.toPx(), viewportHeight - pillH - 150.dp.toPx())
+
+    drawRoundRect(
+        color = TacticalHudGlassStrong,
+        topLeft = Offset(pillX, pillY),
+        size = Size(pillW, pillH),
+        cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx())
+    )
+    drawRoundRect(
+        color = accentColor.copy(alpha = 0.80f),
+        topLeft = Offset(pillX, pillY),
+        size = Size(pillW, pillH),
+        cornerRadius = CornerRadius(6.dp.toPx(), 6.dp.toPx()),
+        style = Stroke(width = 1.dp.toPx())
+    )
+    drawText(
+        textLayoutResult = measured,
+        topLeft = Offset(pillX + padH, pillY + padV)
+    )
+}
+
+private fun DrawScope.drawOffScreenChevron(
+    angleRad: Float,
+    color: Color,
+    width: Float,
+    height: Float,
+    edgeMargin: Float
+) {
+    val cx = width / 2f
+    val cy = height / 2f
+    val rx = (width / 2f) - edgeMargin
+    val ry = (height / 2f) - 120.dp.toPx()
+    val dirX = cos(angleRad)
+    val dirY = sin(angleRad)
+    val ix = (cx + dirX * rx).coerceIn(edgeMargin, width - edgeMargin)
+    val iy = (cy + dirY * ry).coerceIn(115.dp.toPx(), height - 155.dp.toPx())
+
+    val tipLen = 8.dp.toPx()
+    val wingSpread = 5.5.dp.toPx()
+    val perpX = -dirY
+    val perpY = dirX
+
+    val tip = Offset(ix + dirX * tipLen * 0.6f, iy + dirY * tipLen * 0.6f)
+    val leftWing = Offset(
+        ix - dirX * tipLen * 0.45f + perpX * wingSpread,
+        iy - dirY * tipLen * 0.45f + perpY * wingSpread
+    )
+    val rightWing = Offset(
+        ix - dirX * tipLen * 0.45f - perpX * wingSpread,
+        iy - dirY * tipLen * 0.45f - perpY * wingSpread
+    )
+
+    val path = Path().apply {
+        moveTo(tip.x, tip.y)
+        lineTo(leftWing.x, leftWing.y)
+        lineTo(rightWing.x, rightWing.y)
+        close()
+    }
+    drawPath(path = path, color = color.copy(alpha = 0.85f), style = Fill)
+    drawPath(path = path, color = TacticalObsidian.copy(alpha = 0.65f), style = Stroke(width = 1.dp.toPx()))
+}
+
+private fun DrawScope.drawHorizonReference(
     color: Color,
     pulsePhase: Float,
     isConnected: Boolean
 ) {
     val cx = size.width / 2f
     val cy = size.height / 2f
-    val baseRadius = min(size.width, size.height) * 0.062f
-    val dynamicRadius = baseRadius + if (isConnected) pulsePhase * 4.dp.toPx() else 0f
-    val bracketLen = 10.dp.toPx()
-    val strokeW = 2.dp.toPx()
+    val gap = 16.dp.toPx()
+    val tickLen = 10.dp.toPx()
+    val strokeW = 1.4.dp.toPx()
+    val alpha = if (isConnected) 0.45f + pulsePhase * 0.16f else 0.24f
 
-    // Subtle center ring
-    drawCircle(
-        color = color.copy(alpha = 0.28f),
-        radius = dynamicRadius,
-        center = Offset(cx, cy),
-        style = Stroke(width = 1.2.dp.toPx())
+    drawLine(
+        color = color.copy(alpha = alpha),
+        start = Offset(cx - gap - tickLen, cy),
+        end = Offset(cx - gap, cy),
+        strokeWidth = strokeW,
+        cap = StrokeCap.Round
     )
-
-    // 4 Corner tactical precision brackets
-    val halfBox = dynamicRadius + 6.dp.toPx()
-    val corners = listOf(
-        Pair(Offset(cx - halfBox, cy - halfBox), Offset(1f, 1f)),
-        Pair(Offset(cx + halfBox, cy - halfBox), Offset(-1f, 1f)),
-        Pair(Offset(cx - halfBox, cy + halfBox), Offset(1f, -1f)),
-        Pair(Offset(cx + halfBox, cy + halfBox), Offset(-1f, -1f))
+    drawLine(
+        color = color.copy(alpha = alpha),
+        start = Offset(cx + gap, cy),
+        end = Offset(cx + gap + tickLen, cy),
+        strokeWidth = strokeW,
+        cap = StrokeCap.Round
     )
-
-    for ((corner, dir) in corners) {
-        drawLine(
-            color = color.copy(alpha = 0.9f),
-            start = corner,
-            end = Offset(corner.x + dir.x * bracketLen, corner.y),
-            strokeWidth = strokeW,
-            cap = StrokeCap.Square
-        )
-        drawLine(
-            color = color.copy(alpha = 0.9f),
-            start = corner,
-            end = Offset(corner.x, corner.y + dir.y * bracketLen),
-            strokeWidth = strokeW,
-            cap = StrokeCap.Square
-        )
-    }
-
-    // Center crosshair dot
     drawCircle(
-        color = color,
-        radius = 3.dp.toPx(),
+        color = color.copy(alpha = alpha + 0.15f),
+        radius = 2.dp.toPx(),
         center = Offset(cx, cy)
     )
 }

@@ -3,6 +3,7 @@ package com.kodersoft.ui.scanner
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.ViewModelProvider
 import androidx.lifecycle.viewModelScope
+import com.kodersoft.ar.ArCoreSessionBridge
 import com.kodersoft.ar.ArMath3D
 import com.kodersoft.ar.IdwHeatmapEngine
 import com.kodersoft.data.local.PreferencesRepository
@@ -13,10 +14,13 @@ import com.kodersoft.domain.model.ArSignalPoint
 import com.kodersoft.domain.model.DevicePose
 import com.kodersoft.domain.model.HeatmapMesh
 import com.kodersoft.domain.model.HudPreferences
+import com.kodersoft.domain.model.MAX_LANDMARK_NOTE_LENGTH
+import com.kodersoft.domain.model.MAX_SCAN_NAME_LENGTH
 import com.kodersoft.domain.model.PlacementMode
 import com.kodersoft.domain.model.RelocalizationState
 import com.kodersoft.domain.model.WifiTelemetry
 import com.kodersoft.domain.model.classifySignalQuality
+import com.kodersoft.domain.model.sanitizeUntrustedLabel
 import com.kodersoft.sensor.SpatialPoseTracker
 import com.kodersoft.sensor.WifiTelemetryMonitor
 import kotlinx.coroutines.Dispatchers
@@ -42,6 +46,7 @@ data class TapRippleEvent(
 class ScannerViewModel(
     private val wifiMonitor: WifiTelemetryMonitor,
     private val poseTracker: SpatialPoseTracker,
+    val arCoreBridge: ArCoreSessionBridge,
     private val scanRepository: ScanRepository,
     private val preferencesRepository: PreferencesRepository
 ) : ViewModel() {
@@ -65,14 +70,32 @@ class ScannerViewModel(
             initialValue = WifiTelemetry()
         )
 
-    val pose: StateFlow<DevicePose> = poseTracker.pose
+    // Prefer live 6-DoF ARCore SLAM pose whenever active; automatically fall back to IMU pose otherwise
+    val pose: StateFlow<DevicePose> = combine(
+        arCoreBridge.arCorePose,
+        poseTracker.pose
+    ) { arPose, imuPose ->
+        arPose ?: imuPose
+    }.stateIn(
+        scope = viewModelScope,
+        started = SharingStarted.WhileSubscribed(5000),
+        initialValue = poseTracker.pose.value
+    )
 
     private val _rawPoints = MutableStateFlow<List<ArSignalPoint>>(emptyList())
 
-    // Dynamically re-classify active points whenever the user adjusts dBm calibration thresholds
-    val points: StateFlow<List<ArSignalPoint>> = combine(_rawPoints, preferences) { pts, prefs ->
+    // Sync drift-corrected ARCore anchor poses and dynamic dBm calibration thresholds
+    val points: StateFlow<List<ArSignalPoint>> = combine(
+        _rawPoints,
+        arCoreBridge.anchorPositions,
+        preferences
+    ) { pts, anchorMap, prefs ->
         pts.map { pt ->
+            val anchored = anchorMap[pt.id]
             pt.copy(
+                worldX = anchored?.first ?: pt.worldX,
+                worldY = anchored?.second ?: pt.worldY,
+                worldZ = anchored?.third ?: pt.worldZ,
                 quality = classifySignalQuality(
                     isConnected = true,
                     rssiDbm = pt.rssiDbm,
@@ -119,7 +142,6 @@ class ScannerViewModel(
     val statusMessages: SharedFlow<String> = _statusMessages.asSharedFlow()
 
     init {
-        // Sync initial overlay mode from saved preferences
         viewModelScope.launch {
             preferencesRepository.preferencesFlow.collect { prefs ->
                 if (_rawPoints.value.isEmpty()) {
@@ -128,7 +150,7 @@ class ScannerViewModel(
             }
         }
 
-        // Observe walking pose displacement for auto-drop
+        // Observe 6-DoF / walking displacement for auto-drop
         viewModelScope.launch {
             pose.collect { currentPose ->
                 maybeAutoDropPoint(currentPose)
@@ -153,18 +175,18 @@ class ScannerViewModel(
     }
 
     fun applyManualPan(deltaXNorm: Float, deltaYNorm: Float) {
+        if (pose.value.isArCoreActive) return
         poseTracker.applyManualPan(deltaXNorm, deltaYNorm)
     }
 
     fun nudgeForwardStep() {
+        if (pose.value.isArCoreActive) return
         poseTracker.nudgeForwardStep()
     }
 
     fun onViewportTap(
         screenX: Float,
-        screenY: Float,
-        viewportWidth: Float,
-        viewportHeight: Float
+        screenY: Float
     ): Boolean {
         val currentTelemetry = telemetry.value
         if (!currentTelemetry.isConnected) {
@@ -173,28 +195,32 @@ class ScannerViewModel(
         }
 
         val currentPose = pose.value
-        val depth = preferences.value.manualDropDepthMeters
-        val (wx, wy, wz) = ArMath3D.unprojectScreenToWorld(
-            screenX = screenX,
-            screenY = screenY,
-            viewportWidth = viewportWidth,
-            viewportHeight = viewportHeight,
-            depthMeters = depth,
-            pose = currentPose
-        )
+        if (currentPose.isArCoreActive && !currentPose.isArCoreTracking) {
+            _statusMessages.tryEmit(
+                currentPose.trackingHint ?: "Move phone slowly to lock AR tracking first."
+            )
+            return false
+        }
 
-        appendPoint(
+        val (wx, wy, wz) = phoneWorldAnchor(currentPose)
+        val pointId = appendPoint(
             worldX = wx,
             worldY = wy,
             worldZ = wz,
             telemetry = currentTelemetry,
             mode = PlacementMode.MANUAL
         )
+        if (currentPose.isArCoreActive) {
+            arCoreBridge.requestCreateAnchor(pointId, wx, wy, wz)
+        }
+
+        lastAutoDropPos = Triple(wx, wy, wz)
+        lastAutoDropTimeMs = System.currentTimeMillis()
         _tapRipple.value = TapRippleEvent(screenX, screenY)
         return true
     }
 
-    fun dropPointAtCrosshair(): Boolean {
+    fun dropPointAtCurrentLocation(): Boolean {
         val currentTelemetry = telemetry.value
         if (!currentTelemetry.isConnected) {
             _statusMessages.tryEmit("Connect to Wi-Fi to drop a signal point.")
@@ -202,39 +228,55 @@ class ScannerViewModel(
         }
 
         val currentPose = pose.value
-        val depth = preferences.value.manualDropDepthMeters
-        val wx = currentPose.posX + currentPose.forwardX * depth
-        val wy = currentPose.posY + currentPose.forwardY * depth
-        val wz = currentPose.posZ + currentPose.forwardZ * depth
+        if (currentPose.isArCoreActive && !currentPose.isArCoreTracking) {
+            _statusMessages.tryEmit(
+                currentPose.trackingHint ?: "Move phone slowly to lock AR tracking first."
+            )
+            return false
+        }
 
-        appendPoint(
+        val (wx, wy, wz) = phoneWorldAnchor(currentPose)
+        val pointId = appendPoint(
             worldX = wx,
             worldY = wy,
             worldZ = wz,
             telemetry = currentTelemetry,
             mode = PlacementMode.MANUAL
         )
-        lastAutoDropPos = Triple(currentPose.posX, currentPose.posY, currentPose.posZ)
+        if (currentPose.isArCoreActive) {
+            arCoreBridge.requestCreateAnchor(pointId, wx, wy, wz)
+        }
+
+        lastAutoDropPos = Triple(wx, wy, wz)
         lastAutoDropTimeMs = System.currentTimeMillis()
         return true
     }
 
     fun undoLastPoint() {
+        var removedId: Long? = null
         _rawPoints.update { current ->
-            if (current.isEmpty()) current else current.dropLast(1)
+            if (current.isEmpty()) {
+                current
+            } else {
+                removedId = current.last().id
+                current.dropLast(1)
+            }
         }
+        removedId?.let { arCoreBridge.requestDetachAnchor(it) }
     }
 
     fun clearAllPoints() {
         _rawPoints.value = emptyList()
         lastAutoDropPos = null
+        arCoreBridge.requestDetachAllAnchors()
         poseTracker.resetOrigin()
         _relocalizationState.value = RelocalizationState()
         _statusMessages.tryEmit("Cleared active AR points and reset origin.")
     }
 
     fun saveCurrentScan(name: String, landmarkNote: String) {
-        val trimmedName = name.trim()
+        val trimmedName = sanitizeUntrustedLabel(name, MAX_SCAN_NAME_LENGTH)
+        val trimmedLandmark = sanitizeUntrustedLabel(landmarkNote, MAX_LANDMARK_NOTE_LENGTH)
         if (trimmedName.isEmpty()) {
             _statusMessages.tryEmit("Please enter a room or zone name.")
             return
@@ -249,14 +291,14 @@ class ScannerViewModel(
             runCatching {
                 scanRepository.saveScanSession(
                     name = trimmedName,
-                    landmarkNote = landmarkNote,
+                    landmarkNote = trimmedLandmark,
                     originPose = originPose,
                     points = activePoints
                 )
             }.onSuccess {
                 _statusMessages.tryEmit("Saved \"$trimmedName\" (${activePoints.size} points) locally.")
-            }.onFailure { err ->
-                _statusMessages.tryEmit("Could not save scan: ${err.localizedMessage ?: "error"}")
+            }.onFailure {
+                _statusMessages.tryEmit("Could not save scan locally. Please try again.")
             }
         }
     }
@@ -277,14 +319,19 @@ class ScannerViewModel(
                 targetAzimuthDeg = detail.session.originAzimuthDeg,
                 savedRelativePoints = savedPoints
             )
-            // Immediately preview restored points aligned to current origin,
-            // allowing user to re-lock once facing their landmark
+            val currentPose = pose.value
             val aligned = ArMath3D.transformRelativePointsToCurrentPose(
                 relativePoints = savedPoints,
                 savedAzimuthDeg = detail.session.originAzimuthDeg,
-                currentPose = pose.value
+                currentPose = currentPose
             )
+            arCoreBridge.requestDetachAllAnchors()
             _rawPoints.value = aligned
+            if (currentPose.isArCoreActive && currentPose.isArCoreTracking) {
+                aligned.forEach { pt ->
+                    arCoreBridge.requestCreateAnchor(pt.id, pt.worldX, pt.worldY, pt.worldZ)
+                }
+            }
             _overlayMode.value = ArOverlayMode.BOTH
         }
     }
@@ -292,12 +339,19 @@ class ScannerViewModel(
     fun lockRelocalizedOrigin() {
         val reloc = _relocalizationState.value
         if (!reloc.isActive) return
+        val currentPose = pose.value
         val aligned = ArMath3D.transformRelativePointsToCurrentPose(
             relativePoints = reloc.savedRelativePoints,
             savedAzimuthDeg = reloc.targetAzimuthDeg,
-            currentPose = pose.value
+            currentPose = currentPose
         )
+        arCoreBridge.requestDetachAllAnchors()
         _rawPoints.value = aligned
+        if (currentPose.isArCoreActive && currentPose.isArCoreTracking) {
+            aligned.forEach { pt ->
+                arCoreBridge.requestCreateAnchor(pt.id, pt.worldX, pt.worldY, pt.worldZ)
+            }
+        }
         _relocalizationState.value = RelocalizationState()
         _statusMessages.tryEmit("Origin locked — restored ${aligned.size} AR points from \"${reloc.sessionName}\".")
     }
@@ -309,6 +363,7 @@ class ScannerViewModel(
     private fun maybeAutoDropPoint(currentPose: DevicePose) {
         if (!_isAutoDropEnabled.value) return
         if (_relocalizationState.value.isActive) return
+        if (currentPose.isArCoreActive && !currentPose.isArCoreTracking) return
         val currentTelemetry = telemetry.value
         if (!currentTelemetry.isConnected) return
 
@@ -319,33 +374,33 @@ class ScannerViewModel(
         val minSpacing = preferences.value.autoDropDistanceMeters
 
         if (prev == null) {
-            // Establish initial walk baseline without spamming at startup until first step
-            lastAutoDropPos = Triple(currentPose.posX, currentPose.posY, currentPose.posZ)
+            // Establish initial position baseline without spamming at startup
+            lastAutoDropPos = phoneWorldAnchor(currentPose)
             return
         }
 
-        val moved = ArMath3D.horizontalDistance(
+        val moved = ArMath3D.distance3D(
             currentPose.posX,
+            currentPose.posY,
             currentPose.posZ,
             prev.first,
+            prev.second,
             prev.third
         )
 
         if (moved >= minSpacing) {
-            // Place auto-dropped beacon slightly ahead along walking trajectory at chest/waist level
-            val dropDistance = 1.25f
-            val wx = currentPose.posX + currentPose.forwardX * dropDistance
-            val wy = currentPose.posY - 0.15f
-            val wz = currentPose.posZ + currentPose.forwardZ * dropDistance
-
-            appendPoint(
+            val (wx, wy, wz) = phoneWorldAnchor(currentPose)
+            val pointId = appendPoint(
                 worldX = wx,
                 worldY = wy,
                 worldZ = wz,
                 telemetry = currentTelemetry,
                 mode = PlacementMode.AUTO
             )
-            lastAutoDropPos = Triple(currentPose.posX, currentPose.posY, currentPose.posZ)
+            if (currentPose.isArCoreActive) {
+                arCoreBridge.requestCreateAnchor(pointId, wx, wy, wz)
+            }
+            lastAutoDropPos = Triple(wx, wy, wz)
             lastAutoDropTimeMs = now
         }
     }
@@ -356,9 +411,10 @@ class ScannerViewModel(
         worldZ: Float,
         telemetry: WifiTelemetry,
         mode: PlacementMode
-    ) {
+    ): Long {
+        val pointId = nextTempPointId++
         val point = ArSignalPoint(
-            id = nextTempPointId++,
+            id = pointId,
             worldX = worldX,
             worldY = worldY,
             worldZ = worldZ,
@@ -370,14 +426,22 @@ class ScannerViewModel(
             placementMode = mode,
             timestampEpochMs = System.currentTimeMillis()
         )
+        var evictedId: Long? = null
         _rawPoints.update { current ->
             // Cap active live session at 240 points for rock-solid 60fps performance
-            val next = if (current.size >= 240) current.drop(1) + point else current + point
-            next
+            if (current.size >= 240) {
+                evictedId = current.first().id
+                current.drop(1) + point
+            } else {
+                current + point
+            }
         }
+        evictedId?.let { arCoreBridge.requestDetachAnchor(it) }
+        return pointId
     }
 
     override fun onCleared() {
+        arCoreBridge.requestDetachAllAnchors()
         poseTracker.stop()
         super.onCleared()
     }
@@ -385,6 +449,7 @@ class ScannerViewModel(
     class Factory(
         private val wifiMonitor: WifiTelemetryMonitor,
         private val poseTracker: SpatialPoseTracker,
+        private val arCoreBridge: ArCoreSessionBridge,
         private val scanRepository: ScanRepository,
         private val preferencesRepository: PreferencesRepository
     ) : ViewModelProvider.Factory {
@@ -393,9 +458,19 @@ class ScannerViewModel(
             return ScannerViewModel(
                 wifiMonitor = wifiMonitor,
                 poseTracker = poseTracker,
+                arCoreBridge = arCoreBridge,
                 scanRepository = scanRepository,
                 preferencesRepository = preferencesRepository
             ) as T
         }
+    }
+
+    companion object {
+        /**
+         * Returns the world-space anchor coordinate corresponding to the phone's
+         * current physical position (never offset along camera aim direction).
+         */
+        fun phoneWorldAnchor(pose: DevicePose): Triple<Float, Float, Float> =
+            Triple(pose.posX, pose.posY, pose.posZ)
     }
 }

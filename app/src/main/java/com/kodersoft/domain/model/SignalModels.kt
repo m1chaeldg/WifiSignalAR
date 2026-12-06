@@ -62,6 +62,13 @@ data class DevicePose(
     val forwardZ: Float = -1f,
     val azimuthDeg: Float = 0f,
     val pitchDeg: Float = 0f,
+    val projScaleX: Float = 0f,
+    val projScaleY: Float = 0f,
+    val projOffsetX: Float = 0f,
+    val projOffsetY: Float = 0f,
+    val isArCoreActive: Boolean = false,
+    val isArCoreTracking: Boolean = false,
+    val trackingHint: String? = null,
     val hasOrientationSensor: Boolean = false,
     val hasStepSensor: Boolean = false,
     val hasAccelerometer: Boolean = false
@@ -71,11 +78,10 @@ data class HudPreferences(
     val strongThresholdDbm: Int = -60,
     val moderateThresholdDbm: Int = -75,
     val autoDropDistanceMeters: Float = 1.2f,
-    val manualDropDepthMeters: Float = 1.8f,
     val heatmapOpacity: Float = 0.42f,
     val heatmapElevationOffset: Float = -0.35f,
     val defaultOverlayMode: ArOverlayMode = ArOverlayMode.BOTH,
-    val showTrails: Boolean = true,
+    val showTrails: Boolean = false,
     val showDbmLabels: Boolean = true,
     val showMiniRadar: Boolean = true,
     val hapticsEnabled: Boolean = true
@@ -154,4 +160,52 @@ fun frequencyToChannel(frequencyMhz: Int): Int = when {
     frequencyMhz in 5180..5885 -> (frequencyMhz - 5000) / 5
     frequencyMhz in 5955..7115 -> (frequencyMhz - 5950) / 5
     else -> 0
+}
+
+const val MAX_SSID_LENGTH = 64
+const val MAX_SCAN_NAME_LENGTH = 80
+const val MAX_LANDMARK_NOTE_LENGTH = 200
+const val MAX_SEARCH_QUERY_LENGTH = 100
+const val MAX_WORLD_COORDINATE_METERS = 500f
+
+/**
+ * Strips ISO control characters, line breaks, and Unicode bidirectional/format override characters
+ * from untrusted text (such as external Wi-Fi SSIDs or user-supplied scan metadata) and enforces
+ * a strict maximum length.
+ */
+fun sanitizeUntrustedLabel(raw: String?, maxLength: Int): String {
+    if (raw.isNullOrEmpty() || maxLength <= 0) return ""
+    val sb = StringBuilder(minOf(raw.length, maxLength))
+    var lastWasSpace = false
+    for (ch in raw) {
+        if (sb.length >= maxLength) break
+        val type = Character.getType(ch)
+        when {
+            ch == '\n' || ch == '\r' || ch == '\t' -> {
+                if (sb.isNotEmpty() && !lastWasSpace) {
+                    sb.append(' ')
+                    lastWasSpace = true
+                }
+            }
+            Character.isISOControl(ch) ||
+                type == Character.FORMAT.toInt() ||
+                type == Character.CONTROL.toInt() ||
+                type == Character.SURROGATE.toInt() -> {
+                // Drop control and bidirectional spoofing characters
+            }
+            else -> {
+                sb.append(ch)
+                lastWasSpace = ch == ' '
+            }
+        }
+    }
+    return sb.toString().trim()
+}
+
+/**
+ * Ensures a 3D spatial coordinate is finite and within reasonable indoor survey bounds.
+ */
+fun sanitizeFiniteCoordinate(value: Float, fallback: Float = 0f): Float {
+    if (!value.isFinite()) return fallback
+    return value.coerceIn(-MAX_WORLD_COORDINATE_METERS, MAX_WORLD_COORDINATE_METERS)
 }

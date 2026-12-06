@@ -11,6 +11,7 @@ import com.kodersoft.data.repository.toDomainModel
 import com.kodersoft.domain.model.ArSignalPoint
 import com.kodersoft.domain.model.HeatmapMesh
 import com.kodersoft.domain.model.HudPreferences
+import com.kodersoft.domain.model.MAX_SEARCH_QUERY_LENGTH
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -103,7 +104,7 @@ class HistoryViewModel(
         )
 
     fun updateSearchQuery(query: String) {
-        _searchQuery.value = query
+        _searchQuery.value = query.take(MAX_SEARCH_QUERY_LENGTH)
     }
 
     fun selectSession(sessionId: Long?) {

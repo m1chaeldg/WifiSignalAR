@@ -86,10 +86,15 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.kodersoft.R
 import com.kodersoft.ar.ArMath3D
 import com.kodersoft.domain.model.ArOverlayMode
+import com.kodersoft.domain.model.MAX_LANDMARK_NOTE_LENGTH
+import com.kodersoft.domain.model.MAX_SCAN_NAME_LENGTH
 import com.kodersoft.domain.model.RelocalizationState
 import com.kodersoft.domain.model.SignalQuality
 import com.kodersoft.domain.model.WifiTelemetry
@@ -139,6 +144,7 @@ fun ArScannerScreen(
         )
     }
     var useFallbackGridMode by rememberSaveable { mutableStateOf(false) }
+    var arCoreUnavailable by rememberSaveable { mutableStateOf(false) }
     var cameraHardwareUnavailable by remember { mutableStateOf(false) }
     var viewportSize by remember { mutableStateOf(IntSize.Zero) }
 
@@ -162,9 +168,23 @@ fun ArScannerScreen(
         // WifiTelemetryMonitor polls every second and will automatically pick up SSID
     }
 
-    DisposableEffect(Unit) {
-        viewModel.startTracking()
-        onDispose { viewModel.stopTracking() }
+    val lifecycleOwner = LocalLifecycleOwner.current
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_RESUME -> viewModel.startTracking()
+                Lifecycle.Event.ON_PAUSE -> viewModel.stopTracking()
+                else -> Unit
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        if (lifecycleOwner.lifecycle.currentState.isAtLeast(Lifecycle.State.RESUMED)) {
+            viewModel.startTracking()
+        }
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(observer)
+            viewModel.stopTracking()
+        }
     }
 
     LaunchedEffect(Unit) {
@@ -180,12 +200,20 @@ fun ArScannerScreen(
             .fillMaxSize()
             .background(TacticalObsidian)
     ) {
-        // 1. Live CameraX Feed or Dark Tactical Grid Backdrop
+        // 1. Live ARCore 6-DoF Camera Feed (with automatic CameraX fallback on non-ARCore devices)
         if (showLiveCamera) {
-            CameraPreviewView(
-                modifier = Modifier.fillMaxSize(),
-                onCameraUnavailable = { cameraHardwareUnavailable = true }
-            )
+            if (!arCoreUnavailable) {
+                ArCoreCameraView(
+                    bridge = viewModel.arCoreBridge,
+                    modifier = Modifier.fillMaxSize(),
+                    onArCoreUnavailable = { arCoreUnavailable = true }
+                )
+            } else {
+                CameraPreviewView(
+                    modifier = Modifier.fillMaxSize(),
+                    onCameraUnavailable = { cameraHardwareUnavailable = true }
+                )
+            }
         }
 
         // 2. Interactive 3D AR Overlay Canvas (Tap-to-Place + Fallback Drag-Pan)
@@ -204,16 +232,12 @@ fun ArScannerScreen(
                 .onSizeChanged { viewportSize = it }
                 .pointerInput(viewportSize, preferences.hapticsEnabled) {
                     detectTapGestures { offset ->
-                        if (viewportSize.width > 0 && viewportSize.height > 0) {
-                            val placed = viewModel.onViewportTap(
-                                screenX = offset.x,
-                                screenY = offset.y,
-                                viewportWidth = viewportSize.width.toFloat(),
-                                viewportHeight = viewportSize.height.toFloat()
-                            )
-                            if (placed && preferences.hapticsEnabled) {
-                                haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                            }
+                        val placed = viewModel.onViewportTap(
+                            screenX = offset.x,
+                            screenY = offset.y
+                        )
+                        if (placed && preferences.hapticsEnabled) {
+                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                         }
                     }
                 }
@@ -295,7 +319,19 @@ fun ArScannerScreen(
             }
 
             AnimatedVisibility(
-                visible = !pose.hasOrientationSensor && telemetry.isConnected,
+                visible = pose.isArCoreActive && !pose.isArCoreTracking,
+                enter = fadeIn(),
+                exit = fadeOut()
+            ) {
+                TacticalBanner(
+                    icon = Icons.Default.MyLocation,
+                    text = pose.trackingHint ?: stringResource(R.string.hud_ar_initializing_banner),
+                    accentColor = SignalModerateYellow
+                )
+            }
+
+            AnimatedVisibility(
+                visible = !pose.isArCoreActive && !pose.hasOrientationSensor && telemetry.isConnected,
                 enter = fadeIn(),
                 exit = fadeOut()
             ) {
@@ -379,7 +415,7 @@ fun ArScannerScreen(
                 isWifiConnected = telemetry.isConnected,
                 onToggleAutoDrop = { viewModel.toggleAutoDrop() },
                 onDropPoint = {
-                    val placed = viewModel.dropPointAtCrosshair()
+                    val placed = viewModel.dropPointAtCurrentLocation()
                     if (placed && preferences.hapticsEnabled) {
                         haptic.performHapticFeedback(HapticFeedbackType.LongPress)
                     }
@@ -1093,7 +1129,7 @@ private fun SaveScanDialog(
                 )
                 OutlinedTextField(
                     value = name,
-                    onValueChange = { name = it },
+                    onValueChange = { name = it.take(MAX_SCAN_NAME_LENGTH) },
                     label = { Text(stringResource(R.string.save_dialog_name_label)) },
                     placeholder = { Text(stringResource(R.string.save_dialog_name_placeholder)) },
                     singleLine = true,
@@ -1103,7 +1139,7 @@ private fun SaveScanDialog(
                 )
                 OutlinedTextField(
                     value = landmark,
-                    onValueChange = { landmark = it },
+                    onValueChange = { landmark = it.take(MAX_LANDMARK_NOTE_LENGTH) },
                     label = { Text(stringResource(R.string.save_dialog_landmark_label)) },
                     placeholder = { Text(stringResource(R.string.save_dialog_landmark_placeholder)) },
                     singleLine = true,

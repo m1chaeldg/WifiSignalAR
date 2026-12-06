@@ -19,10 +19,18 @@ data class ProjectedPoint(
     val offScreenAngleRad: Float
 )
 
+data class ProjectedSegment(
+    val startX: Float,
+    val startY: Float,
+    val endX: Float,
+    val endY: Float,
+    val avgDepthMeters: Float
+)
+
 object ArMath3D {
 
     private const val DEFAULT_VERTICAL_FOV_DEG = 62f
-    private const val NEAR_PLANE_METERS = 0.20f
+    private const val NEAR_PLANE_METERS = 0.15f
 
     fun focalLengthPx(heightPx: Float, verticalFovDeg: Float = DEFAULT_VERTICAL_FOV_DEG): Float {
         val halfFovRad = Math.toRadians((verticalFovDeg / 2f).toDouble()).toFloat()
@@ -55,11 +63,15 @@ object ArMath3D {
         val cy = viewportHeight / 2f
         val focal = focalLengthPx(viewportHeight, verticalFovDeg)
 
-        val offScreenAngle = atan2(-camY, camX)
+        // Screen +X is camera +X (right), Screen +Y is camera -Y (down).
+        // When a point is directly behind (camX == 0, camY == 0), point toward the bottom edge (+PI/2).
+        val offScreenAngle = if (camX == 0f && camY == 0f) {
+            (Math.PI / 2.0).toFloat()
+        } else {
+            atan2(-camY, camX)
+        }
 
         if (camZ <= NEAR_PLANE_METERS) {
-            // Point is behind or too close to camera; compute edge indicator angle pointing back
-            val flippedAngle = atan2(camY, -camX)
             return ProjectedPoint(
                 screenX = -1000f,
                 screenY = -1000f,
@@ -67,12 +79,21 @@ object ArMath3D {
                 distanceMeters = distance,
                 isInFront = false,
                 isOnScreen = false,
-                offScreenAngleRad = flippedAngle
+                offScreenAngleRad = offScreenAngle
             )
         }
 
-        val screenX = cx + (camX / camZ) * focal
-        val screenY = cy - (camY / camZ) * focal
+        val screenX: Float
+        val screenY: Float
+        if (pose.projScaleX > 0f && pose.projScaleY > 0f) {
+            val ndcX = pose.projScaleX * (camX / camZ) - pose.projOffsetX
+            val ndcY = pose.projScaleY * (camY / camZ) - pose.projOffsetY
+            screenX = (ndcX + 1f) * 0.5f * viewportWidth
+            screenY = (1f - ndcY) * 0.5f * viewportHeight
+        } else {
+            screenX = cx + (camX / camZ) * focal
+            screenY = cy - (camY / camZ) * focal
+        }
         val onScreen = screenX in -40f..(viewportWidth + 40f) && screenY in -40f..(viewportHeight + 40f)
 
         return ProjectedPoint(
@@ -83,6 +104,87 @@ object ArMath3D {
             isInFront = true,
             isOnScreen = onScreen,
             offScreenAngleRad = offScreenAngle
+        )
+    }
+
+    /**
+     * Projects a 3D world line segment into 2D screen coordinates, clipping cleanly against
+     * the camera near plane so trails and contour segments stay visible even when one endpoint
+     * is close to or behind the camera.
+     */
+    fun projectClippedSegment(
+        ax: Float,
+        ay: Float,
+        az: Float,
+        bx: Float,
+        by: Float,
+        bz: Float,
+        pose: DevicePose,
+        viewportWidth: Float,
+        viewportHeight: Float,
+        verticalFovDeg: Float = DEFAULT_VERTICAL_FOV_DEG
+    ): ProjectedSegment? {
+        val dax = ax - pose.posX
+        val day = ay - pose.posY
+        val daz = az - pose.posZ
+        var cax = dax * pose.rightX + day * pose.rightY + daz * pose.rightZ
+        var cay = dax * pose.upX + day * pose.upY + daz * pose.upZ
+        var caz = dax * pose.forwardX + day * pose.forwardY + daz * pose.forwardZ
+
+        val dbx = bx - pose.posX
+        val dby = by - pose.posY
+        val dbz = bz - pose.posZ
+        var cbx = dbx * pose.rightX + dby * pose.rightY + dbz * pose.rightZ
+        var cby = dbx * pose.upX + dby * pose.upY + dbz * pose.upZ
+        var cbz = dbx * pose.forwardX + dby * pose.forwardY + dbz * pose.forwardZ
+
+        if (caz < NEAR_PLANE_METERS && cbz < NEAR_PLANE_METERS) return null
+
+        if (caz < NEAR_PLANE_METERS) {
+            val denom = cbz - caz
+            if (denom <= 1e-5f) return null
+            val t = (NEAR_PLANE_METERS - caz) / denom
+            cax += (cbx - cax) * t
+            cay += (cby - cay) * t
+            caz = NEAR_PLANE_METERS
+        } else if (cbz < NEAR_PLANE_METERS) {
+            val denom = caz - cbz
+            if (denom <= 1e-5f) return null
+            val t = (NEAR_PLANE_METERS - cbz) / denom
+            cbx += (cax - cbx) * t
+            cby += (cay - cby) * t
+            cbz = NEAR_PLANE_METERS
+        }
+
+        val startX: Float
+        val startY: Float
+        val endX: Float
+        val endY: Float
+        if (pose.projScaleX > 0f && pose.projScaleY > 0f) {
+            val ndcAx = pose.projScaleX * (cax / caz) - pose.projOffsetX
+            val ndcAy = pose.projScaleY * (cay / caz) - pose.projOffsetY
+            val ndcBx = pose.projScaleX * (cbx / cbz) - pose.projOffsetX
+            val ndcBy = pose.projScaleY * (cby / cbz) - pose.projOffsetY
+            startX = (ndcAx + 1f) * 0.5f * viewportWidth
+            startY = (1f - ndcAy) * 0.5f * viewportHeight
+            endX = (ndcBx + 1f) * 0.5f * viewportWidth
+            endY = (1f - ndcBy) * 0.5f * viewportHeight
+        } else {
+            val cx = viewportWidth / 2f
+            val cy = viewportHeight / 2f
+            val focal = focalLengthPx(viewportHeight, verticalFovDeg)
+            startX = cx + (cax / caz) * focal
+            startY = cy - (cay / caz) * focal
+            endX = cx + (cbx / cbz) * focal
+            endY = cy - (cby / cbz) * focal
+        }
+
+        return ProjectedSegment(
+            startX = startX,
+            startY = startY,
+            endX = endX,
+            endY = endY,
+            avgDepthMeters = (caz + cbz) * 0.5f
         )
     }
 

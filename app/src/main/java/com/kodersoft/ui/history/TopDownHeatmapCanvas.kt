@@ -69,20 +69,26 @@ fun TopDownHeatmapCanvas(
         var maxX = 0f
         var minZ = 0f
         var maxZ = 0f
-        if (!heatmapMesh.isEmpty) {
+        if (!heatmapMesh.isEmpty &&
+            heatmapMesh.minX.isFinite() &&
+            heatmapMesh.maxX.isFinite() &&
+            heatmapMesh.minZ.isFinite() &&
+            heatmapMesh.maxZ.isFinite()
+        ) {
             minX = min(minX, heatmapMesh.minX)
             maxX = max(maxX, heatmapMesh.maxX)
             minZ = min(minZ, heatmapMesh.minZ)
             maxZ = max(maxZ, heatmapMesh.maxZ)
         }
         for (p in points) {
+            if (!p.worldX.isFinite() || !p.worldZ.isFinite()) continue
             minX = min(minX, p.worldX)
             maxX = max(maxX, p.worldX)
             minZ = min(minZ, p.worldZ)
             maxZ = max(maxZ, p.worldZ)
         }
         val pad = 0.7f
-        val span = max(maxX - minX + pad * 2f, maxZ - minZ + pad * 2f).coerceAtLeast(2.4f)
+        val span = max(maxX - minX + pad * 2f, maxZ - minZ + pad * 2f).coerceIn(2.4f, 1000f)
         val cx = (minX + maxX) / 2f
         val cz = (minZ + maxZ) / 2f
         floatArrayOf(cx, cz, span)
@@ -144,30 +150,39 @@ fun TopDownHeatmapCanvas(
             val h = size.height
             if (w <= 0f || h <= 0f) return@Canvas
 
-            // Metric background grid (1m spacing)
+            // Metric background grid (adaptive spacing capped to prevent unbounded draw loops)
             val span = bounds[2]
-            val halfMeters = (span / 2f).toInt() + 2
-            val gridOriginX = bounds[0].toInt()
-            val gridOriginZ = bounds[1].toInt()
-            for (gx in (gridOriginX - halfMeters)..(gridOriginX + halfMeters)) {
-                val top = worldToCanvas(gx.toFloat(), gridOriginZ - halfMeters.toFloat(), w, h)
-                val bot = worldToCanvas(gx.toFloat(), gridOriginZ + halfMeters.toFloat(), w, h)
+            val halfMeters = ((span / 2f).toInt() + 2).coerceIn(2, 500)
+            val gridStep = ((halfMeters * 2) / 36).coerceAtLeast(1)
+            val gridOriginX = (bounds[0].toInt() / gridStep) * gridStep
+            val gridOriginZ = (bounds[1].toInt() / gridStep) * gridStep
+            val minGridX = gridOriginX - halfMeters
+            val maxGridX = gridOriginX + halfMeters
+            val minGridZ = gridOriginZ - halfMeters
+            val maxGridZ = gridOriginZ + halfMeters
+            var gx = minGridX
+            while (gx <= maxGridX) {
+                val top = worldToCanvas(gx.toFloat(), minGridZ.toFloat(), w, h)
+                val bot = worldToCanvas(gx.toFloat(), maxGridZ.toFloat(), w, h)
                 drawLine(
                     color = TacticalCyan.copy(alpha = if (gx == 0) 0.22f else 0.08f),
                     start = top,
                     end = bot,
                     strokeWidth = if (gx == 0) 1.2.dp.toPx() else 0.7.dp.toPx()
                 )
+                gx += gridStep
             }
-            for (gz in (gridOriginZ - halfMeters)..(gridOriginZ + halfMeters)) {
-                val left = worldToCanvas(gridOriginX - halfMeters.toFloat(), gz.toFloat(), w, h)
-                val right = worldToCanvas(gridOriginX + halfMeters.toFloat(), gz.toFloat(), w, h)
+            var gz = minGridZ
+            while (gz <= maxGridZ) {
+                val left = worldToCanvas(minGridX.toFloat(), gz.toFloat(), w, h)
+                val right = worldToCanvas(maxGridX.toFloat(), gz.toFloat(), w, h)
                 drawLine(
                     color = TacticalCyan.copy(alpha = if (gz == 0) 0.22f else 0.08f),
                     start = left,
                     end = right,
                     strokeWidth = if (gz == 0) 1.2.dp.toPx() else 0.7.dp.toPx()
                 )
+                gz += gridStep
             }
 
             // IDW Heatmap 2D Surface Quads

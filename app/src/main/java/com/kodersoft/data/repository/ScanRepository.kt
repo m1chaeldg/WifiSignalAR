@@ -6,9 +6,14 @@ import com.kodersoft.data.local.ScanSessionWithPoints
 import com.kodersoft.data.local.SignalPointEntity
 import com.kodersoft.domain.model.ArSignalPoint
 import com.kodersoft.domain.model.DevicePose
+import com.kodersoft.domain.model.MAX_LANDMARK_NOTE_LENGTH
+import com.kodersoft.domain.model.MAX_SCAN_NAME_LENGTH
+import com.kodersoft.domain.model.MAX_SSID_LENGTH
 import com.kodersoft.domain.model.PlacementMode
 import com.kodersoft.domain.model.SignalQuality
 import com.kodersoft.domain.model.frequencyToBandLabel
+import com.kodersoft.domain.model.sanitizeFiniteCoordinate
+import com.kodersoft.domain.model.sanitizeUntrustedLabel
 import kotlinx.coroutines.flow.Flow
 import kotlin.math.roundToInt
 
@@ -34,6 +39,10 @@ class ScanRepository(private val scanDao: ScanDao) {
     ): Long {
         require(points.isNotEmpty()) { "Cannot save an empty scan session." }
 
+        val cleanName = sanitizeUntrustedLabel(name, MAX_SCAN_NAME_LENGTH)
+        require(cleanName.isNotEmpty()) { "Room or zone name cannot be blank." }
+        val cleanLandmark = sanitizeUntrustedLabel(landmarkNote, MAX_LANDMARK_NOTE_LENGTH)
+
         val rssiValues = points.map { it.rssiDbm }
         val avgRssi = rssiValues.average().roundToInt()
         val minRssi = rssiValues.min()
@@ -44,7 +53,7 @@ class ScanRepository(private val scanDao: ScanDao) {
         val weakCount = points.count { it.quality == SignalQuality.WEAK }
 
         val primarySsid = points
-            .map { it.ssid }
+            .map { sanitizeUntrustedLabel(it.ssid, MAX_SSID_LENGTH) }
             .filter { it.isNotBlank() && it != "SSID Hidden" }
             .groupingBy { it }
             .eachCount()
@@ -59,8 +68,17 @@ class ScanRepository(private val scanDao: ScanDao) {
             .maxByOrNull { it.value }
             ?.key ?: "--"
 
+        val safeAzimuth = if (originPose.azimuthDeg.isFinite()) {
+            ((originPose.azimuthDeg % 360f) + 360f) % 360f
+        } else {
+            0f
+        }
+        val originX = sanitizeFiniteCoordinate(originPose.posX)
+        val originY = sanitizeFiniteCoordinate(originPose.posY)
+        val originZ = sanitizeFiniteCoordinate(originPose.posZ)
+
         val sessionEntity = ScanSessionEntity(
-            name = name.trim(),
+            name = cleanName,
             ssid = primarySsid,
             primaryBand = primaryBand,
             createdAtEpochMs = System.currentTimeMillis(),
@@ -71,21 +89,23 @@ class ScanRepository(private val scanDao: ScanDao) {
             strongCount = strongCount,
             moderateCount = moderateCount,
             weakCount = weakCount,
-            originLandmarkNote = landmarkNote.trim(),
-            originAzimuthDeg = originPose.azimuthDeg,
+            originLandmarkNote = cleanLandmark,
+            originAzimuthDeg = safeAzimuth,
             externalAnchorId = null
         )
 
         // Store points relative to current Origin Anchor position (Single Origin Anchor pattern)
         val pointEntities = points.map { pt ->
+            val cleanPointSsid = sanitizeUntrustedLabel(pt.ssid, MAX_SSID_LENGTH)
+                .ifBlank { "SSID Hidden" }
             SignalPointEntity(
                 sessionId = 0L,
-                worldX = pt.worldX - originPose.posX,
-                worldY = pt.worldY - originPose.posY,
-                worldZ = pt.worldZ - originPose.posZ,
+                worldX = sanitizeFiniteCoordinate(pt.worldX - originX),
+                worldY = sanitizeFiniteCoordinate(pt.worldY - originY),
+                worldZ = sanitizeFiniteCoordinate(pt.worldZ - originZ),
                 rssiDbm = pt.rssiDbm,
                 quality = pt.quality.name,
-                ssid = pt.ssid,
+                ssid = cleanPointSsid,
                 frequencyMhz = pt.frequencyMhz,
                 linkSpeedMbps = pt.linkSpeedMbps,
                 placementMode = pt.placementMode.name,

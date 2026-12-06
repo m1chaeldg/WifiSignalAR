@@ -11,10 +11,10 @@
 
     <string name="hud_ssid_hidden">SSID Hidden</string>
     <string name="hud_grant_location_ssid">Grant Location for SSID</string>
-    <string name="hud_tap_hint">Tap viewport to drop 3D signal point</string>
+    <string name="hud_tap_hint">Tap viewport or Drop Here to pin current phone signal</string>
     <string name="hud_auto_on">AUTO DROP ON</string>
     <string name="hud_auto_off">AUTO DROP OFF</string>
-    <string name="hud_drop_point">Drop Point</string>
+    <string name="hud_drop_point">Drop Here</string>
     <string name="hud_save_scan">Save Scan</string>
     <string name="hud_undo">Undo</string>
     <string name="hud_clear">Clear</string>
@@ -22,6 +22,7 @@
     <string name="hud_overlay_heatmap">Heatmap</string>
     <string name="hud_overlay_both">Both</string>
     <string name="hud_no_wifi_banner">Wi-Fi Disconnected — Connect to a network to record signal strength</string>
+    <string name="hud_ar_initializing_banner">Move phone slowly to lock 6-DoF AR position</string>
     <string name="hud_no_sensor_banner">Motion sensor unavailable — Drag viewport to pan 3D view</string>
 
     <string name="camera_permission_title">Camera Access Required for AR</string>

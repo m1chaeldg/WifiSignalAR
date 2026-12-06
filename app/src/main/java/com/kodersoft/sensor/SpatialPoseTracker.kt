@@ -1,11 +1,16 @@
 package com.kodersoft.sensor
 
+import android.Manifest
 import android.content.Context
+import android.content.pm.PackageManager
 import android.hardware.Sensor
 import android.hardware.SensorEvent
 import android.hardware.SensorEventListener
 import android.hardware.SensorManager
+import android.os.Build
+import androidx.core.content.ContextCompat
 import com.kodersoft.domain.model.DevicePose
+import com.kodersoft.domain.model.sanitizeFiniteCoordinate
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -22,14 +27,15 @@ import kotlin.math.sqrt
  */
 class SpatialPoseTracker(context: Context) : SensorEventListener {
 
-    private val sensorManager = context.getSystemService(Context.SENSOR_SERVICE) as SensorManager
+    private val appContext = context.applicationContext
+    private val sensorManager = appContext.getSystemService(Context.SENSOR_SERVICE) as? SensorManager
 
     private val rotationSensor: Sensor? =
-        sensorManager.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
-            ?: sensorManager.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
-    private val stepSensor: Sensor? = sensorManager.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
+        sensorManager?.getDefaultSensor(Sensor.TYPE_ROTATION_VECTOR)
+            ?: sensorManager?.getDefaultSensor(Sensor.TYPE_GAME_ROTATION_VECTOR)
+    private val stepSensor: Sensor? = sensorManager?.getDefaultSensor(Sensor.TYPE_STEP_DETECTOR)
     private val linearAccelSensor: Sensor? =
-        sensorManager.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
+        sensorManager?.getDefaultSensor(Sensor.TYPE_LINEAR_ACCELERATION)
 
     private val hasOrientationSensor: Boolean = rotationSensor != null
     private val hasStepSensor: Boolean = stepSensor != null
@@ -37,8 +43,10 @@ class SpatialPoseTracker(context: Context) : SensorEventListener {
 
     private val rotationMatrixRaw = FloatArray(9)
     private var isStarted = false
+    private var isStepSensorRegistered = false
+    private var receivedHardwareStep = false
 
-    // World position in meters
+    // World position in meters (tracks the phone's actual physical location)
     private var posX = 0f
     private var posY = 0f
     private var posZ = 0f
@@ -61,9 +69,11 @@ class SpatialPoseTracker(context: Context) : SensorEventListener {
     private var manualYawRad = 0f
     private var manualPitchRad = -0.08f
 
-    // Step-like acceleration peak detector fallback when TYPE_STEP_DETECTOR is unavailable
+    // World-vertical linear acceleration step detector fallback (works without ACTIVITY_RECOGNITION)
     private var lastAccelStepMs = 0L
-    private var smoothedAccelMag = 0f
+    private var smoothedVerticalAccel = 0f
+    private var stepPeakArmed = false
+    private var stepPeakTimestampMs = 0L
 
     private val _pose = MutableStateFlow(
         DevicePose(
@@ -74,27 +84,51 @@ class SpatialPoseTracker(context: Context) : SensorEventListener {
     )
     val pose: StateFlow<DevicePose> = _pose.asStateFlow()
 
+    private fun canRegisterStepDetector(): Boolean {
+        if (stepSensor == null) return false
+        return if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+            ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.ACTIVITY_RECOGNITION
+            ) == PackageManager.PERMISSION_GRANTED
+        } else {
+            true
+        }
+    }
+
     fun start() {
-        if (isStarted) return
+        if (isStarted) {
+            refreshStepSensorRegistration()
+            return
+        }
         isStarted = true
         rotationSensor?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+            sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
         }
-        stepSensor?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST)
-        }
+        refreshStepSensorRegistration()
         linearAccelSensor?.let {
-            sensorManager.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
+            sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_GAME)
         }
         if (!receivedHardwareRotation) {
             updateBasisFromManualAngles()
         }
     }
 
+    fun refreshStepSensorRegistration() {
+        if (!isStarted || isStepSensorRegistered) return
+        if (canRegisterStepDetector()) {
+            stepSensor?.let {
+                isStepSensorRegistered =
+                    sensorManager?.registerListener(this, it, SensorManager.SENSOR_DELAY_FASTEST) == true
+            }
+        }
+    }
+
     fun stop() {
         if (!isStarted) return
         isStarted = false
-        sensorManager.unregisterListener(this)
+        isStepSensorRegistered = false
+        sensorManager?.unregisterListener(this)
     }
 
     fun resetOrigin() {
@@ -123,11 +157,17 @@ class SpatialPoseTracker(context: Context) : SensorEventListener {
     }
 
     override fun onSensorChanged(event: SensorEvent) {
+        val values = event.values ?: return
         when (event.sensor.type) {
             Sensor.TYPE_ROTATION_VECTOR,
             Sensor.TYPE_GAME_ROTATION_VECTOR -> {
+                if (values.size < 3 || !values[0].isFinite() || !values[1].isFinite() || !values[2].isFinite()) {
+                    return
+                }
+                SensorManager.getRotationMatrixFromVector(rotationMatrixRaw, values)
+                if (rotationMatrixRaw.any { !it.isFinite() }) return
+
                 receivedHardwareRotation = true
-                SensorManager.getRotationMatrixFromVector(rotationMatrixRaw, event.values)
 
                 // Convert Android ENU world (East, North, Up) -> Y-Up world (X=East, Y=Up, Z=-North)
                 // Device basis: +X right, +Y top, -Z out of rear camera lens
@@ -143,25 +183,45 @@ class SpatialPoseTracker(context: Context) : SensorEventListener {
                 forwardY = -rotationMatrixRaw[8]
                 forwardZ = rotationMatrixRaw[5]
 
-                updateAnglesFromForward()
+                updateAnglesFromBasis()
                 emitPose()
             }
 
             Sensor.TYPE_STEP_DETECTOR -> {
+                receivedHardwareStep = true
                 advanceHorizontalStep(STRIDE_LENGTH_METERS)
             }
 
             Sensor.TYPE_LINEAR_ACCELERATION -> {
-                if (!hasStepSensor) {
-                    val ax = event.values[0]
-                    val ay = event.values[1]
-                    val az = event.values[2]
-                    val mag = sqrt(ax * ax + ay * ay + az * az)
-                    smoothedAccelMag = smoothedAccelMag * 0.72f + mag * 0.28f
+                // Use vertical world-frame bounce detection whenever hardware step detector
+                // is absent, unpermitted (Android 10+ without ACTIVITY_RECOGNITION), or inactive.
+                if (!receivedHardwareStep && values.size >= 3) {
+                    val ax = values[0]
+                    val ay = values[1]
+                    val az = values[2]
+                    if (!ax.isFinite() || !ay.isFinite() || !az.isFinite()) return
+
+                    // Project device linear acceleration onto world +Y (vertical up axis):
+                    // Device +X -> right, Device +Y -> up, Device +Z -> -forward.
+                    val worldUpAccel = ax * rightY + ay * upY - az * forwardY
+                    if (!worldUpAccel.isFinite()) return
+
+                    smoothedVerticalAccel = smoothedVerticalAccel * 0.65f + worldUpAccel * 0.35f
                     val now = System.currentTimeMillis()
-                    if (smoothedAccelMag > 1.85f && now - lastAccelStepMs > 480L) {
-                        lastAccelStepMs = now
-                        advanceHorizontalStep(STRIDE_LENGTH_METERS)
+
+                    if (!stepPeakArmed && smoothedVerticalAccel > STEP_PEAK_THRESHOLD_MPS2) {
+                        stepPeakArmed = true
+                        stepPeakTimestampMs = now
+                    } else if (stepPeakArmed) {
+                        if (now - stepPeakTimestampMs > 650L) {
+                            stepPeakArmed = false
+                        } else if (smoothedVerticalAccel < STEP_VALLEY_THRESHOLD_MPS2 &&
+                            now - lastAccelStepMs > MIN_STEP_INTERVAL_MS
+                        ) {
+                            stepPeakArmed = false
+                            lastAccelStepMs = now
+                            advanceHorizontalStep(STRIDE_LENGTH_METERS)
+                        }
                     }
                 }
             }
@@ -170,13 +230,41 @@ class SpatialPoseTracker(context: Context) : SensorEventListener {
 
     override fun onAccuracyChanged(sensor: Sensor?, accuracy: Int) = Unit
 
-    private fun advanceHorizontalStep(stepMeters: Float) {
-        val hLen = sqrt(forwardX * forwardX + forwardZ * forwardZ)
-        if (hLen > 0.05f) {
-            posX += (forwardX / hLen) * stepMeters
-            posZ += (forwardZ / hLen) * stepMeters
-            emitPose()
+    /**
+     * Computes a continuous unit horizontal walking/compass heading (hx, hz) in world XZ plane.
+     * Seamlessly transitions from camera forward (when upright) to phone top edge (when tilted down
+     * looking at floor markers) so compass heading and step direction never flip or freeze.
+     */
+    private fun computeHorizontalHeading(): Pair<Float, Float>? {
+        val fwdHorizLen = sqrt(forwardX * forwardX + forwardZ * forwardZ)
+        val upHorizLen = sqrt(upX * upX + upZ * upZ)
+
+        val hx: Float
+        val hz: Float
+        val len: Float
+        if (fwdHorizLen >= upHorizLen && fwdHorizLen > 0.05f) {
+            hx = forwardX
+            hz = forwardZ
+            len = fwdHorizLen
+        } else if (upHorizLen > 0.05f) {
+            val sign = if (forwardY <= 0f) 1f else -1f
+            hx = upX * sign
+            hz = upZ * sign
+            len = upHorizLen
+        } else {
+            return null
         }
+
+        if (!len.isFinite() || len <= 0.05f) return null
+        return Pair(hx / len, hz / len)
+    }
+
+    private fun advanceHorizontalStep(stepMeters: Float) {
+        if (!stepMeters.isFinite()) return
+        val heading = computeHorizontalHeading() ?: return
+        posX = sanitizeFiniteCoordinate(posX + heading.first * stepMeters, posX)
+        posZ = sanitizeFiniteCoordinate(posZ + heading.second * stepMeters, posZ)
+        emitPose()
     }
 
     private fun updateBasisFromManualAngles() {
@@ -193,19 +281,20 @@ class SpatialPoseTracker(context: Context) : SensorEventListener {
         rightY = 0f
         rightZ = sinY
 
-        // up = right x forward (Right-handed) -> wait: forward x right = up in our frame:
-        // At yaw=0, pitch=0: forward=(0,0,-1), right=(1,0,0), right x forward = (0,1,0)
         upX = rightY * forwardZ - rightZ * forwardY
         upY = rightZ * forwardX - rightX * forwardZ
         upZ = rightX * forwardY - rightY * forwardX
 
-        updateAnglesFromForward()
+        updateAnglesFromBasis()
         emitPose()
     }
 
-    private fun updateAnglesFromForward() {
-        val rawAzimuth = Math.toDegrees(atan2(forwardX.toDouble(), (-forwardZ).toDouble())).toFloat()
-        azimuthDeg = (rawAzimuth + 360f) % 360f
+    private fun updateAnglesFromBasis() {
+        val heading = computeHorizontalHeading()
+        if (heading != null) {
+            val rawAzimuth = Math.toDegrees(atan2(heading.first.toDouble(), (-heading.second).toDouble())).toFloat()
+            azimuthDeg = (rawAzimuth + 360f) % 360f
+        }
         pitchDeg = Math.toDegrees(asin(forwardY.coerceIn(-1f, 1f).toDouble())).toFloat()
     }
 
@@ -233,5 +322,8 @@ class SpatialPoseTracker(context: Context) : SensorEventListener {
 
     companion object {
         private const val STRIDE_LENGTH_METERS = 0.68f
+        private const val STEP_PEAK_THRESHOLD_MPS2 = 1.25f
+        private const val STEP_VALLEY_THRESHOLD_MPS2 = -0.55f
+        private const val MIN_STEP_INTERVAL_MS = 420L
     }
 }

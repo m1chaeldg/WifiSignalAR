@@ -12,10 +12,12 @@ import android.net.wifi.WifiManager
 import android.os.Build
 import androidx.core.content.ContextCompat
 import com.kodersoft.domain.model.HudPreferences
+import com.kodersoft.domain.model.MAX_SSID_LENGTH
 import com.kodersoft.domain.model.WifiTelemetry
 import com.kodersoft.domain.model.classifySignalQuality
 import com.kodersoft.domain.model.frequencyToBandLabel
 import com.kodersoft.domain.model.frequencyToChannel
+import com.kodersoft.domain.model.sanitizeUntrustedLabel
 import kotlinx.coroutines.channels.awaitClose
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
@@ -31,9 +33,9 @@ import java.util.concurrent.atomic.AtomicReference
 class WifiTelemetryMonitor(private val context: Context) {
 
     private val connectivityManager =
-        context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+        context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
     private val wifiManager =
-        context.applicationContext.getSystemService(Context.WIFI_SERVICE) as WifiManager
+        context.applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
 
     fun observeTelemetry(preferencesProvider: () -> HudPreferences): Flow<WifiTelemetry> = callbackFlow {
         val latestCallbackWifiInfo = AtomicReference<WifiInfo?>(null)
@@ -76,7 +78,7 @@ class WifiTelemetryMonitor(private val context: Context) {
             .build()
 
         runCatching {
-            connectivityManager.registerNetworkCallback(request, networkCallback)
+            connectivityManager?.registerNetworkCallback(request, networkCallback)
         }
 
         val pollingJob = launch {
@@ -89,7 +91,7 @@ class WifiTelemetryMonitor(private val context: Context) {
         awaitClose {
             pollingJob.cancel()
             runCatching {
-                connectivityManager.unregisterNetworkCallback(networkCallback)
+                connectivityManager?.unregisterNetworkCallback(networkCallback)
             }
         }
     }
@@ -104,7 +106,7 @@ class WifiTelemetryMonitor(private val context: Context) {
             Manifest.permission.ACCESS_FINE_LOCATION
         ) == PackageManager.PERMISSION_GRANTED
 
-        val activeNetwork = connectivityManager.activeNetwork
+        val activeNetwork = connectivityManager?.activeNetwork
         val capabilities = activeNetwork?.let { connectivityManager.getNetworkCapabilities(it) }
         val isWifiTransport = capabilities?.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) == true
 
@@ -112,7 +114,7 @@ class WifiTelemetryMonitor(private val context: Context) {
             ?: (if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 capabilities?.transportInfo as? WifiInfo
             } else null)
-            ?: runCatching { wifiManager.connectionInfo }.getOrNull()
+            ?: runCatching { wifiManager?.connectionInfo }.getOrNull()
 
         val rssi = wifiInfo?.rssi ?: -127
         val validRssi = rssi in -119..-1
@@ -139,11 +141,12 @@ class WifiTelemetryMonitor(private val context: Context) {
         }
 
         val rawSsid = wifiInfo.ssid?.removeSurrounding("\"")
+        val sanitizedSsid = sanitizeUntrustedLabel(rawSsid, MAX_SSID_LENGTH)
         val cleanedSsid = when {
-            rawSsid.isNullOrBlank() -> null
-            rawSsid.equals("<unknown ssid>", ignoreCase = true) -> null
-            rawSsid == "0x" -> null
-            else -> rawSsid
+            sanitizedSsid.isBlank() -> null
+            sanitizedSsid.equals("<unknown ssid>", ignoreCase = true) -> null
+            sanitizedSsid == "0x" -> null
+            else -> sanitizedSsid
         }
 
         val freqMhz = wifiInfo.frequency.coerceAtLeast(0)

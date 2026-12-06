@@ -2,6 +2,7 @@ package com.kodersoft.ui.settings
 
 import android.Manifest
 import android.content.pm.PackageManager
+import android.os.Build
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
@@ -85,6 +86,14 @@ fun SettingsScreen(
         )
     }
 
+    var hasActivityRecognition by remember {
+        mutableStateOf(
+            Build.VERSION.SDK_INT < Build.VERSION_CODES.Q ||
+                ContextCompat.checkSelfPermission(context, Manifest.permission.ACTIVITY_RECOGNITION) ==
+                PackageManager.PERMISSION_GRANTED
+        )
+    }
+
     val cameraLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.RequestPermission()
     ) { hasCamera = it }
@@ -93,6 +102,15 @@ fun SettingsScreen(
         contract = ActivityResultContracts.RequestMultiplePermissions()
     ) { grants ->
         hasLocation = grants[Manifest.permission.ACCESS_FINE_LOCATION] == true
+    }
+
+    val activityRecognitionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        hasActivityRecognition = granted
+        if (granted) {
+            viewModel.refreshStepSensor()
+        }
     }
 
     Box(
@@ -197,16 +215,6 @@ fun SettingsScreen(
                     )
 
                     CalibrationSliderRow(
-                        label = "Tap-to-Place Ray Depth",
-                        valueText = String.format(Locale.US, "%.1f m", prefs.manualDropDepthMeters),
-                        value = prefs.manualDropDepthMeters,
-                        range = 1.0f..3.5f,
-                        accentColor = TacticalCyan,
-                        onValueChange = { viewModel.updateManualDropDepth(it) },
-                        testTag = "tap_depth_slider"
-                    )
-
-                    CalibrationSliderRow(
                         label = "3D Heatmap Surface Opacity",
                         valueText = "${(prefs.heatmapOpacity * 100).roundToInt()}%",
                         value = prefs.heatmapOpacity,
@@ -220,7 +228,7 @@ fun SettingsScreen(
                         label = "3D Heatmap Elevation Offset",
                         valueText = String.format(Locale.US, "%+.2f m", prefs.heatmapElevationOffset),
                         value = prefs.heatmapElevationOffset,
-                        range = -1.2f..0.4f,
+                        range = -1.5f..0.4f,
                         accentColor = TacticalCyan,
                         onValueChange = { viewModel.updateHeatmapElevation(it) },
                         testTag = "heatmap_elevation_slider"
@@ -292,6 +300,16 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(color = TacticalBorder)
                     DiagnosticRow(
+                        label = "Spatial Tracking Engine",
+                        status = when {
+                            poseDiag.isArCoreActive && poseDiag.isArCoreTracking -> "ARCORE 6-DoF LOCKED"
+                            poseDiag.isArCoreActive -> "ARCORE INITIALIZING"
+                            else -> "IMU FALLBACK"
+                        },
+                        ok = poseDiag.isArCoreActive && poseDiag.isArCoreTracking
+                    )
+                    HorizontalDivider(color = TacticalBorder)
+                    DiagnosticRow(
                         label = "3D Rotation Vector Sensor",
                         status = if (poseDiag.hasOrientationSensor) "ACTIVE" else "FALLBACK DRAG",
                         ok = poseDiag.hasOrientationSensor
@@ -300,11 +318,23 @@ fun SettingsScreen(
                     DiagnosticRow(
                         label = "Motion / Step Displacement",
                         status = when {
-                            poseDiag.hasStepSensor -> "STEP DETECTOR"
+                            poseDiag.hasStepSensor && hasActivityRecognition -> "STEP DETECTOR"
                             poseDiag.hasAccelerometer -> "LINEAR ACCEL"
                             else -> "MANUAL STEP"
                         },
-                        ok = poseDiag.hasStepSensor || poseDiag.hasAccelerometer
+                        ok = (poseDiag.hasStepSensor && hasActivityRecognition) || poseDiag.hasAccelerometer,
+                        actionLabel = if (poseDiag.hasStepSensor && !hasActivityRecognition &&
+                            Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q
+                        ) {
+                            "Enable Steps"
+                        } else {
+                            null
+                        },
+                        onAction = {
+                            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                                activityRecognitionLauncher.launch(Manifest.permission.ACTIVITY_RECOGNITION)
+                            }
+                        }
                     )
                 }
             }

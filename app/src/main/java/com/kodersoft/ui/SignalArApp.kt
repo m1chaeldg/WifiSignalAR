@@ -102,6 +102,7 @@ fun SignalArApp(container: SignalArContainer) {
         factory = ScannerViewModel.Factory(
             wifiMonitor = container.wifiTelemetryMonitor,
             poseTracker = container.spatialPoseTracker,
+            arCoreBridge = container.arCoreSessionBridge,
             scanRepository = container.scanRepository,
             preferencesRepository = container.preferencesRepository
         )
@@ -115,7 +116,8 @@ fun SignalArApp(container: SignalArContainer) {
     val settingsViewModel: SettingsViewModel = viewModel(
         factory = SettingsViewModel.Factory(
             preferencesRepository = container.preferencesRepository,
-            poseTracker = container.spatialPoseTracker
+            poseTracker = container.spatialPoseTracker,
+            arCoreBridge = container.arCoreSessionBridge
         )
     )
 

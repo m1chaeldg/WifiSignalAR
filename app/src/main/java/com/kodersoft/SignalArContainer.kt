@@ -1,6 +1,7 @@
 package com.kodersoft
 
 import android.content.Context
+import com.kodersoft.ar.ArCoreSessionBridge
 import com.kodersoft.data.local.PreferencesRepository
 import com.kodersoft.data.local.SignalArDatabase
 import com.kodersoft.data.repository.ScanRepository
@@ -28,5 +29,9 @@ class SignalArContainer(context: Context) {
 
     val spatialPoseTracker: SpatialPoseTracker by lazy {
         SpatialPoseTracker(appContext)
+    }
+
+    val arCoreSessionBridge: ArCoreSessionBridge by lazy {
+        ArCoreSessionBridge()
     }
 }

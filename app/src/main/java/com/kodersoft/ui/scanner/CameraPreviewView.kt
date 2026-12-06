@@ -41,11 +41,16 @@ fun CameraPreviewView(
         val cameraProviderFuture = ProcessCameraProvider.getInstance(context)
         val executor = ContextCompat.getMainExecutor(context)
         var boundProvider: ProcessCameraProvider? = null
+        var isDisposed = false
 
         cameraProviderFuture.addListener(
             {
                 runCatching {
                     val provider = cameraProviderFuture.get()
+                    if (isDisposed) {
+                        provider.unbindAll()
+                        return@addListener
+                    }
                     boundProvider = provider
                     val preview = Preview.Builder().build().also {
                         it.surfaceProvider = previewView.surfaceProvider
@@ -66,13 +71,16 @@ fun CameraPreviewView(
                         provider.bindToLifecycle(lifecycleOwner, selector, preview)
                     }
                 }.onFailure {
-                    onCameraUnavailable()
+                    if (!isDisposed) {
+                        onCameraUnavailable()
+                    }
                 }
             },
             executor
         )
 
         onDispose {
+            isDisposed = true
             runCatching { boundProvider?.unbindAll() }
         }
     }
